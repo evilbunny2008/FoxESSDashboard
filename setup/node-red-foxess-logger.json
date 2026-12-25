@@ -1,0 +1,670 @@
+[
+ {
+  "id": "f0e5501000000001",
+  "type": "tab",
+  "label": "FoxESS Logger",
+  "disabled": false,
+  "info": "FoxESS H1 G2 over Modbus -> MQTT foxess/live, foxess/energy, foxess/settings (+ writes on foxess/set/+) -> MariaDB minute log (fox_minute) + live row (fox_live) for the dashboard."
+ },
+ {
+  "id": "f0e5501000000010",
+  "type": "comment",
+  "z": "f0e5501000000001",
+  "name": "Live data every 1 s -> foxess/live (W, V, A, %)",
+  "info": "",
+  "x": 210,
+  "y": 40,
+  "wires": []
+ },
+ {
+  "id": "f0e5501000000011",
+  "type": "mqtt out",
+  "z": "f0e5501000000001",
+  "name": "foxess/live",
+  "topic": "",
+  "qos": "0",
+  "retain": "",
+  "respTopic": "",
+  "contentType": "",
+  "userProps": "",
+  "correl": "",
+  "expiry": "",
+  "broker": "dae83621f653a9b6",
+  "x": 820,
+  "y": 100,
+  "wires": []
+ },
+ {
+  "id": "f0e5501000000012",
+  "type": "function",
+  "z": "f0e5501000000001",
+  "name": "Decode live (31006-31026)",
+  "func": "// Holding registers 31006-31026 (H1 G2). Powers are in W.\nconst r = msg.payload;\nif (!Array.isArray(r) || r.length < 21) return null;\nconst s16 = v => (v > 32767 ? v - 65536 : v);\nconst g = a => r[a - 31006];\n\nconst out = {\n    grid_voltage:        g(31006) / 10,        // V\n    grid_frequency:      g(31009) / 100,       // Hz\n    inverter_current:    s16(g(31007)) / 10,   // A\n    inverter_power:      s16(g(31008)),        // W\n    eps_voltage:         g(31010) / 10,\n    eps_current:         s16(g(31011)) / 10,\n    eps_power:           s16(g(31012)),        // W\n    eps_frequency:       g(31013) / 100,\n    grid_ct:             s16(g(31014)),        // W: + = export, - = import\n    ct2:                 s16(g(31015)),        // W\n    load_power:          s16(g(31016)),        // W\n    inverter_temp:       s16(g(31018)) / 10,   // °C\n    ambient_temp:        s16(g(31019)) / 10,\n    battery_voltage:     s16(g(31020)) / 10,   // V\n    battery_current:     s16(g(31021)) / 10,   // A\n    battery_power:       s16(g(31022)),        // W: + = discharge, - = charge\n    battery_temp:        s16(g(31023)) / 10,   // °C\n    battery_soc:         g(31024),             // %\n    bms_charge_limit:    g(31025) / 10,        // A\n    bms_discharge_limit: g(31026) / 10,        // A\n};\nout.grid_export = Math.max(out.grid_ct, 0);\nout.grid_import = Math.max(-out.grid_ct, 0);\n\nObject.assign(out, flow.get('pv') || {});\nout.ts = Date.now();\n\nmsg.topic = 'foxess/live';\nmsg.payload = out;\nreturn msg;\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 560,
+  "y": 100,
+  "wires": [
+   [
+    "f0e5501000000011"
+   ]
+  ]
+ },
+ {
+  "id": "f0e5501000000013",
+  "type": "modbus-read",
+  "z": "f0e5501000000001",
+  "name": "Live 31006 x21",
+  "topic": "live",
+  "showStatusActivities": false,
+  "logIOActivities": false,
+  "showErrors": true,
+  "showWarnings": true,
+  "unitid": "",
+  "dataType": "HoldingRegister",
+  "adr": "31006",
+  "quantity": "21",
+  "rate": "1",
+  "rateUnit": "s",
+  "delayOnStart": false,
+  "enableDeformedMessages": false,
+  "startDelayTime": "",
+  "server": "5567af86069f6bd5",
+  "useIOFile": false,
+  "ioFile": "",
+  "useIOForPayload": false,
+  "emptyMsgOnFail": false,
+  "x": 200,
+  "y": 100,
+  "wires": [
+   [
+    "f0e5501000000012"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000014",
+  "type": "function",
+  "z": "f0e5501000000001",
+  "name": "Decode PV V/I (39070)",
+  "func": "// Holding registers 39070-39073: PV string voltage/current\nconst r = msg.payload;\nif (!Array.isArray(r) || r.length < 4) return null;\nconst s16 = v => (v > 32767 ? v - 65536 : v);\nconst pv = flow.get('pv') || {};\npv.pv1_voltage = r[0] / 10;\npv.pv1_current = s16(r[1]) / 100;\npv.pv2_voltage = r[2] / 10;\npv.pv2_current = s16(r[3]) / 100;\nflow.set('pv', pv);\nreturn null;\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 560,
+  "y": 160,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000015",
+  "type": "modbus-read",
+  "z": "f0e5501000000001",
+  "name": "PV V/I 39070 x4",
+  "topic": "pv_vi",
+  "showStatusActivities": false,
+  "logIOActivities": false,
+  "showErrors": true,
+  "showWarnings": true,
+  "unitid": "",
+  "dataType": "HoldingRegister",
+  "adr": "39070",
+  "quantity": "4",
+  "rate": "1",
+  "rateUnit": "s",
+  "delayOnStart": false,
+  "enableDeformedMessages": false,
+  "startDelayTime": "",
+  "server": "5567af86069f6bd5",
+  "useIOFile": false,
+  "ioFile": "",
+  "useIOForPayload": false,
+  "emptyMsgOnFail": false,
+  "x": 200,
+  "y": 160,
+  "wires": [
+   [
+    "f0e5501000000014"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000016",
+  "type": "function",
+  "z": "f0e5501000000001",
+  "name": "Decode PV power (39280)",
+  "func": "// Holding registers 39280-39282: PV1 power (39280), PV2 power (39282), W\nconst r = msg.payload;\nif (!Array.isArray(r) || r.length < 3) return null;\nconst s16 = v => (v > 32767 ? v - 65536 : v);\nconst pv = flow.get('pv') || {};\npv.pv1_power = Math.max(s16(r[0]), 0);\npv.pv2_power = Math.max(s16(r[2]), 0);\npv.pv_power = pv.pv1_power + pv.pv2_power;\nflow.set('pv', pv);\nreturn null;\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 560,
+  "y": 220,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000017",
+  "type": "modbus-read",
+  "z": "f0e5501000000001",
+  "name": "PV power 39280 x3",
+  "topic": "pv_power",
+  "showStatusActivities": false,
+  "logIOActivities": false,
+  "showErrors": true,
+  "showWarnings": true,
+  "unitid": "",
+  "dataType": "HoldingRegister",
+  "adr": "39280",
+  "quantity": "3",
+  "rate": "1",
+  "rateUnit": "s",
+  "delayOnStart": false,
+  "enableDeformedMessages": false,
+  "startDelayTime": "",
+  "server": "5567af86069f6bd5",
+  "useIOFile": false,
+  "ioFile": "",
+  "useIOForPayload": false,
+  "emptyMsgOnFail": false,
+  "x": 210,
+  "y": 220,
+  "wires": [
+   [
+    "f0e5501000000016"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000018",
+  "type": "comment",
+  "z": "f0e5501000000001",
+  "name": "Energy counters every 60 s -> foxess/energy (kWh, retained)",
+  "info": "",
+  "x": 260,
+  "y": 300,
+  "wires": []
+ },
+ {
+  "id": "f0e5501000000019",
+  "type": "mqtt out",
+  "z": "f0e5501000000001",
+  "name": "foxess/energy",
+  "topic": "",
+  "qos": "0",
+  "retain": "true",
+  "respTopic": "",
+  "contentType": "",
+  "userProps": "",
+  "correl": "",
+  "expiry": "",
+  "broker": "dae83621f653a9b6",
+  "x": 820,
+  "y": 340,
+  "wires": []
+ },
+ {
+  "id": "f0e550100000001a",
+  "type": "function",
+  "z": "f0e5501000000001",
+  "name": "Decode energy (32000-32023)",
+  "func": "// Holding registers 32000-32023: energy counters, kWh x0.1.\n// 32-bit totals: high word at the lower address.\nconst r = msg.payload;\nif (!Array.isArray(r) || r.length < 24) return null;\nconst u32 = i => (r[i] * 65536 + r[i + 1]) / 10;\nconst u16 = i => r[i] / 10;\n\nmsg.topic = 'foxess/energy';\nmsg.payload = {\n    solar_total:             u32(0),  solar_today:             u16(2),\n    battery_charge_total:    u32(3),  battery_charge_today:    u16(5),\n    battery_discharge_total: u32(6),  battery_discharge_today: u16(8),\n    feed_in_total:           u32(9),  feed_in_today:           u16(11),\n    grid_import_total:       u32(12), grid_import_today:       u16(14),\n    yield_total:             u32(15), yield_today:             u16(17),\n    input_energy_total:      u32(18), input_energy_today:      u16(20),\n    load_total:              u32(21), load_today:              u16(23),\n    ts: Date.now(),\n};\nreturn msg;\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 560,
+  "y": 340,
+  "wires": [
+   [
+    "f0e5501000000019"
+   ]
+  ]
+ },
+ {
+  "id": "f0e550100000001b",
+  "type": "modbus-read",
+  "z": "f0e5501000000001",
+  "name": "Energy 32000 x24",
+  "topic": "energy",
+  "showStatusActivities": false,
+  "logIOActivities": false,
+  "showErrors": true,
+  "showWarnings": true,
+  "unitid": "",
+  "dataType": "HoldingRegister",
+  "adr": "32000",
+  "quantity": "24",
+  "rate": "60",
+  "rateUnit": "s",
+  "delayOnStart": true,
+  "enableDeformedMessages": false,
+  "startDelayTime": "5",
+  "server": "5567af86069f6bd5",
+  "useIOFile": false,
+  "ioFile": "",
+  "useIOForPayload": false,
+  "emptyMsgOnFail": false,
+  "x": 210,
+  "y": 340,
+  "wires": [
+   [
+    "f0e550100000001a"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "f0e550100000001c",
+  "type": "comment",
+  "z": "f0e5501000000001",
+  "name": "Settings every 30 s -> foxess/settings/<name> (retained)",
+  "info": "",
+  "x": 250,
+  "y": 420,
+  "wires": []
+ },
+ {
+  "id": "f0e550100000001d",
+  "type": "mqtt out",
+  "z": "f0e5501000000001",
+  "name": "foxess/settings/#",
+  "topic": "",
+  "qos": "0",
+  "retain": "true",
+  "respTopic": "",
+  "contentType": "",
+  "userProps": "",
+  "correl": "",
+  "expiry": "",
+  "broker": "dae83621f653a9b6",
+  "x": 810,
+  "y": 520,
+  "wires": []
+ },
+ {
+  "id": "f0e550100000001e",
+  "type": "function",
+  "z": "f0e5501000000001",
+  "name": "Decode settings",
+  "func": "// Settings are read one register at a time (H1 G2 needs this for 41xxx).\n// msg.topic comes from the Modbus-Read node's Topic field.\nconst v = Array.isArray(msg.payload) ? msg.payload[0] : undefined;\nif (v === undefined) return null;\nconst modes = {0: 'Self Use', 1: 'Feed-in First', 2: 'Back-up', 4: 'Peak Shaving'};\n\nconst s = flow.get('settings') || {};\ns[msg.topic] = v;\nflow.set('settings', s);\n\nmsg.payload = (msg.topic === 'work_mode') ? {value: v, label: modes[v] || 'Unknown'} : v;\nmsg.topic = 'foxess/settings/' + msg.topic;\nreturn msg;\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 550,
+  "y": 520,
+  "wires": [
+   [
+    "f0e550100000001d"
+   ]
+  ]
+ },
+ {
+  "id": "f0e550100000001f",
+  "type": "modbus-read",
+  "z": "f0e5501000000001",
+  "name": "work_mode 41000",
+  "topic": "work_mode",
+  "showStatusActivities": false,
+  "logIOActivities": false,
+  "showErrors": true,
+  "showWarnings": true,
+  "unitid": "",
+  "dataType": "HoldingRegister",
+  "adr": "41000",
+  "quantity": "1",
+  "rate": "30",
+  "rateUnit": "s",
+  "delayOnStart": true,
+  "enableDeformedMessages": false,
+  "startDelayTime": "3",
+  "server": "5567af86069f6bd5",
+  "useIOFile": false,
+  "ioFile": "",
+  "useIOForPayload": false,
+  "emptyMsgOnFail": false,
+  "x": 210,
+  "y": 460,
+  "wires": [
+   [
+    "f0e550100000001e"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000020",
+  "type": "modbus-read",
+  "z": "f0e5501000000001",
+  "name": "min_soc 41009",
+  "topic": "min_soc",
+  "showStatusActivities": false,
+  "logIOActivities": false,
+  "showErrors": true,
+  "showWarnings": true,
+  "unitid": "",
+  "dataType": "HoldingRegister",
+  "adr": "41009",
+  "quantity": "1",
+  "rate": "30",
+  "rateUnit": "s",
+  "delayOnStart": true,
+  "enableDeformedMessages": false,
+  "startDelayTime": "4",
+  "server": "5567af86069f6bd5",
+  "useIOFile": false,
+  "ioFile": "",
+  "useIOForPayload": false,
+  "emptyMsgOnFail": false,
+  "x": 200,
+  "y": 520,
+  "wires": [
+   [
+    "f0e550100000001e"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000021",
+  "type": "modbus-read",
+  "z": "f0e5501000000001",
+  "name": "max_soc 41010",
+  "topic": "max_soc",
+  "showStatusActivities": false,
+  "logIOActivities": false,
+  "showErrors": true,
+  "showWarnings": true,
+  "unitid": "",
+  "dataType": "HoldingRegister",
+  "adr": "41010",
+  "quantity": "1",
+  "rate": "30",
+  "rateUnit": "s",
+  "delayOnStart": true,
+  "enableDeformedMessages": false,
+  "startDelayTime": "5",
+  "server": "5567af86069f6bd5",
+  "useIOFile": false,
+  "ioFile": "",
+  "useIOForPayload": false,
+  "emptyMsgOnFail": false,
+  "x": 200,
+  "y": 580,
+  "wires": [
+   [
+    "f0e550100000001e"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000022",
+  "type": "modbus-read",
+  "z": "f0e5501000000001",
+  "name": "min_soc_on_grid 41011",
+  "topic": "min_soc_on_grid",
+  "showStatusActivities": false,
+  "logIOActivities": false,
+  "showErrors": true,
+  "showWarnings": true,
+  "unitid": "",
+  "dataType": "HoldingRegister",
+  "adr": "41011",
+  "quantity": "1",
+  "rate": "30",
+  "rateUnit": "s",
+  "delayOnStart": true,
+  "enableDeformedMessages": false,
+  "startDelayTime": "6",
+  "server": "5567af86069f6bd5",
+  "useIOFile": false,
+  "ioFile": "",
+  "useIOForPayload": false,
+  "emptyMsgOnFail": false,
+  "x": 220,
+  "y": 640,
+  "wires": [
+   [
+    "f0e550100000001e"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000023",
+  "type": "comment",
+  "z": "f0e5501000000001",
+  "name": "Writes: publish (not retained) to foxess/set/<work_mode|min_soc|max_soc|min_soc_on_grid>",
+  "info": "",
+  "x": 360,
+  "y": 700,
+  "wires": []
+ },
+ {
+  "id": "f0e5501000000024",
+  "type": "debug",
+  "z": "f0e5501000000001",
+  "name": "write result",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "targetType": "msg",
+  "statusVal": "",
+  "statusType": "auto",
+  "x": 860,
+  "y": 760,
+  "wires": []
+ },
+ {
+  "id": "f0e5501000000025",
+  "type": "modbus-flex-write",
+  "z": "f0e5501000000001",
+  "name": "Write setting (FC6)",
+  "showStatusActivities": true,
+  "showErrors": true,
+  "showWarnings": true,
+  "server": "5567af86069f6bd5",
+  "emptyMsgOnFail": false,
+  "keepMsgProperties": false,
+  "delayOnStart": false,
+  "startDelayTime": "",
+  "x": 630,
+  "y": 760,
+  "wires": [
+   [
+    "f0e5501000000024"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000026",
+  "type": "function",
+  "z": "f0e5501000000001",
+  "name": "Validate setting",
+  "func": "// MQTT foxess/set/<name> -> FC6 write. Only writes valid values that differ\n// from the last value read back, and ignores retained messages so a broker\n// reconnect never replays a write.\nif (msg.retain) { node.warn('Ignoring retained message on ' + msg.topic); return null; }\n\nconst regs = {work_mode: 41000, min_soc: 41009, max_soc: 41010, min_soc_on_grid: 41011};\nconst name = String(msg.topic).split('/').pop();\nif (!(name in regs)) { node.warn('Unknown setting: ' + name); return null; }\n\nlet v = msg.payload;\nif (typeof v === 'object' && v !== null && 'value' in v) v = v.value;\nif (typeof v === 'string') v = v.trim();\nconst s = flow.get('settings') || {};\n\nif (name === 'work_mode') {\n    const modes = {'self use': 0, 'feed-in first': 1, 'back-up': 2, 'peak shaving': 4};\n    if (typeof v === 'string' && isNaN(Number(v))) v = modes[v.toLowerCase()];\n    v = Number(v);\n    if (![0, 1, 2, 4].includes(v)) { node.warn('Invalid work_mode: ' + msg.payload); return null; }\n} else {\n    v = Number(v);\n    if (!Number.isInteger(v) || v < 10 || v > 100) { node.warn(name + ' must be 10-100, got ' + msg.payload); return null; }\n    const minSoc  = name === 'min_soc' ? v : s.min_soc;\n    const maxSoc  = name === 'max_soc' ? v : s.max_soc;\n    const minGrid = name === 'min_soc_on_grid' ? v : s.min_soc_on_grid;\n    if (minSoc !== undefined && minGrid !== undefined && minGrid < minSoc) { node.warn('min_soc_on_grid must be >= min_soc'); return null; }\n    if (maxSoc !== undefined && minGrid !== undefined && maxSoc < minGrid) { node.warn('max_soc must be >= min_soc_on_grid'); return null; }\n}\n\nif (s[name] === v) { node.status({fill: 'grey', shape: 'dot', text: name + ' already ' + v}); return null; }\n\nnode.status({fill: 'blue', shape: 'dot', text: 'write ' + name + '=' + v});\nmsg.payload = {value: v, fc: 6, unitid: 247, address: regs[name], quantity: 1};\nreturn msg;\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 410,
+  "y": 760,
+  "wires": [
+   [
+    "f0e5501000000025"
+   ]
+  ]
+ },
+ {
+  "id": "f0e5501000000027",
+  "type": "mqtt in",
+  "z": "f0e5501000000001",
+  "name": "foxess/set/+",
+  "topic": "foxess/set/+",
+  "qos": "1",
+  "datatype": "auto-detect",
+  "broker": "dae83621f653a9b6",
+  "nl": false,
+  "rap": true,
+  "rh": "2",
+  "inputs": 0,
+  "x": 190,
+  "y": 760,
+  "wires": [
+   [
+    "f0e5501000000026"
+   ]
+  ]
+ },
+ {
+  "id": "f0e5501000000002",
+  "type": "comment",
+  "z": "f0e5501000000001",
+  "name": "foxess/live (1 s) + foxess/energy (60 s) -> map fields -> 1 min rows + live row -> MariaDB",
+  "x": 330,
+  "y": 840,
+  "wires": []
+ },
+ {
+  "id": "f0e5501000000003",
+  "type": "mqtt in",
+  "z": "f0e5501000000001",
+  "name": "foxess/live + foxess/energy",
+  "topic": "foxess/+",
+  "qos": "0",
+  "datatype": "json",
+  "broker": "dae83621f653a9b6",
+  "nl": false,
+  "rap": false,
+  "rh": "0",
+  "inputs": 0,
+  "x": 140,
+  "y": 900,
+  "wires": [
+   [
+    "f0e5501000000004"
+   ]
+  ]
+ },
+ {
+  "id": "f0e5501000000004",
+  "type": "function",
+  "z": "f0e5501000000001",
+  "name": "map fields",
+  "func": "// Maps the FoxESS Modbus flow's MQTT messages onto the logger's fields.\n//   foxess/energy (every 60 s, retained): lifetime kWh counters, kept here until the next one\n//   foxess/live   (every 1 s): power readings; each one goes on to \"minute aggregate\"\n// Logger sign convention: grid + = import / − = export, battery + = discharge / − = charge.\nconst p = msg.payload;\nif (!p || typeof p !== 'object') return null;\nconst n = v => (v === undefined || v === null || v === '' || !isFinite(Number(v))) ? null : Number(v);\n\nif (msg.topic === 'foxess/energy') {\n  context.set('energy', {\n    pv_kwh:        n(p.solar_total),\n    load_kwh:      n(p.load_total),\n    import_kwh:    n(p.grid_import_total),\n    export_kwh:    n(p.feed_in_total),\n    charge_kwh:    n(p.battery_charge_total),\n    discharge_kwh: n(p.battery_discharge_total),\n  });\n  return null;\n}\nif (msg.topic !== 'foxess/live') return null;\n\nconst grid = n(p.grid_ct);\nconst r = {\n  pv1:      n(p.pv1_power),\n  pv2:      n(p.pv2_power),\n  pv:       n(p.pv_power),\n  ct2:      n(p.ct2),                 // the second CT, on the AC-coupled array: W as the inverter reports it\n  load:     n(p.load_power),\n  grid:     grid === null ? null : -grid,   // grid_ct is + export, so flip it\n  battery:  n(p.battery_power),             // already + discharge / − charge\n  soc:      n(p.battery_soc),\n  bat_v:    n(p.battery_voltage),\n  bat_temp: n(p.battery_temp),\n  inv_temp: n(p.inverter_temp),\n  grid_v:   n(p.grid_voltage),\n  freq:     n(p.grid_frequency),\n  ...(context.get('energy') || {}),\n};\nif (r.pv === null && (r.pv1 !== null || r.pv2 !== null)) r.pv = (r.pv1 || 0) + (r.pv2 || 0);\n\nnode.status({ text: `PV ${r.pv ?? '–'} W · grid ${r.grid ?? '–'} W · SoC ${r.soc ?? '–'} %` + (context.get('energy') ? '' : ' · no counters yet') });\nmsg.payload = r;\nreturn msg;\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 340,
+  "y": 900,
+  "wires": [
+   [
+    "f0e5501000000005"
+   ]
+  ]
+ },
+ {
+  "id": "f0e5501000000005",
+  "type": "function",
+  "z": "f0e5501000000001",
+  "name": "minute aggregate",
+  "func": "// Rolls the mapped readings into one fox_minute row per minute (written when the\n// minute changes), and upserts the latest reading into fox_live at most every 2 s.\n// Output 1 -> minute rows, output 2 -> live row; both go to the same MySQL node.\nconst r = msg.payload;\nconst num = v => (typeof v === 'number' && isFinite(v)) ? v : null;\nconst COUNTERS = ['pv_kwh', 'load_kwh', 'import_kwh', 'export_kwh', 'charge_kwh', 'discharge_kwh'];\nconst COLS = ['pv', 'pv1', 'pv2', 'ct2', 'load_p', 'g_imp', 'g_exp', 'b_chg', 'b_dis', 'soc', 'bat_v', 'bat_t', 'inv_t', 'grid_v', 'freq'];\n\nconst now = Math.floor(Date.now() / 1000);\nconst minute = now - (now % 60);\nlet acc = context.get('acc');\nlet row = null, live = null;\n\nif (acc && acc.minute !== minute) {\n  if (acc.n) {\n    const avg = k => acc.cnt[k] ? acc.sum[k] / acc.cnt[k] : null;\n    const fin = v => (v === undefined || !isFinite(v)) ? null : v;\n    const params = [acc.minute, acc.n, ...COLS.map(avg),\n      fin(acc.pvMax), fin(acc.loadMax), fin(acc.gMin), fin(acc.gMax),\n      ...COUNTERS.map(k => acc.last[k] ?? null)];\n    const cols = ['ts', 'n', ...COLS, 'pv_max', 'load_max', 'g_min', 'g_max',\n      'e_pv', 'e_load', 'e_import', 'e_export', 'e_charge', 'e_discharge'];\n    row = {\n      topic: `INSERT INTO fox_minute (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`\n        + ' ON DUPLICATE KEY UPDATE ' + cols.slice(1).map(c => `${c}=VALUES(${c})`).join(','),\n      payload: params\n    };\n    node.status({ text: new Date(acc.minute * 1000).toLocaleTimeString() + ' · n=' + acc.n });\n  }\n  acc = null;\n}\n\nif (!acc) acc = { minute, n: 0, sum: {}, cnt: {}, last: {} };\nconst g = num(r.grid), b = num(r.battery);\nconst v = {\n  pv: num(r.pv), pv1: num(r.pv1), pv2: num(r.pv2), ct2: num(r.ct2), load_p: num(r.load),\n  g_imp: g === null ? null : Math.max(0, g),  g_exp: g === null ? null : Math.max(0, -g),\n  b_chg: b === null ? null : Math.max(0, -b), b_dis: b === null ? null : Math.max(0, b),\n  soc: num(r.soc), bat_v: num(r.bat_v), bat_t: num(r.bat_temp), inv_t: num(r.inv_temp),\n  grid_v: num(r.grid_v), freq: num(r.freq),\n};\nacc.n++;\nfor (const k of COLS) if (v[k] !== null) { acc.sum[k] = (acc.sum[k] || 0) + v[k]; acc.cnt[k] = (acc.cnt[k] || 0) + 1; }\nif (v.pv !== null) acc.pvMax = Math.max(acc.pvMax ?? -Infinity, v.pv);\nif (v.load_p !== null) acc.loadMax = Math.max(acc.loadMax ?? -Infinity, v.load_p);\nif (g !== null) { acc.gMin = Math.min(acc.gMin ?? Infinity, g); acc.gMax = Math.max(acc.gMax ?? -Infinity, g); }\n// a counter reading of 0 is almost always a failed read, not a reset\nfor (const k of COUNTERS) { const c = num(r[k]); if (c !== null && c > 0) acc.last[k] = c; }\ncontext.set('acc', acc);\n\nif (now - (context.get('liveTs') || 0) >= 2) {\n  context.set('liveTs', now);\n  live = {\n    topic: 'INSERT INTO fox_live (id,ts,data) VALUES (1,?,?) ON DUPLICATE KEY UPDATE ts=VALUES(ts),data=VALUES(data)',\n    payload: [now, JSON.stringify(r)]\n  };\n}\nreturn [row, live];\n",
+  "outputs": 2,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 530,
+  "y": 900,
+  "wires": [
+   [
+    "f0e5501000000006"
+   ],
+   [
+    "f0e5501000000006"
+   ]
+  ]
+ },
+ {
+  "id": "f0e5501000000006",
+  "type": "mysql",
+  "z": "f0e5501000000001",
+  "mydb": "f0e5501000000009",
+  "name": "fox_minute / fox_live",
+  "x": 760,
+  "y": 900,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "f0e5501000000007",
+  "type": "catch",
+  "z": "f0e5501000000001",
+  "name": "",
+  "scope": null,
+  "uncaught": false,
+  "x": 120,
+  "y": 980,
+  "wires": [
+   [
+    "f0e5501000000008"
+   ]
+  ]
+ },
+ {
+  "id": "f0e5501000000008",
+  "type": "debug",
+  "z": "f0e5501000000001",
+  "name": "logger errors",
+  "active": true,
+  "tosidebar": true,
+  "console": true,
+  "tostatus": false,
+  "complete": "error",
+  "targetType": "msg",
+  "statusVal": "",
+  "statusType": "auto",
+  "x": 320,
+  "y": 980,
+  "wires": []
+ },
+ {
+  "id": "f0e5501000000009",
+  "type": "MySQLdatabase",
+  "name": "modbus db",
+  "host": "127.0.0.1",
+  "port": "3306",
+  "db": "modbus",
+  "tz": "",
+  "charset": "UTF8"
+ }
+]

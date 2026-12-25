@@ -1,0 +1,17 @@
+<?php
+// FoxESS local dashboard — configuration (no output; safe to sit in web root)
+return [
+	'db' => [
+		'host' => '127.0.0.1',
+		'name' => 'foxess',     // install-db.sh creates this database
+		'user' => 'foxess',
+		'pass' => 'PASSWORD',
+	],
+	'tz'      => 'Australia/Sydney',
+	'secret'  => '',            // REQUIRED for login: generate with  openssl rand -hex 32
+	'title'   => 'Solar Monitor',
+	'battery' => true,          // false hides the battery tile, series and totals
+	'strings' => 2,             // PV strings shown on the Solar tile (0 hides them)
+	'ac'      => false,         // true: an AC-coupled array is on the inverter's CT2 (ct2 column)
+	'stale'   => 60,            // seconds without a reading before the live view shows offline
+];
