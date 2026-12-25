@@ -1,1 +1,150 @@
-# FoxESSDashboard
+# FoxESS Dashboard
+
+A self-hosted dashboard for a FoxESS hybrid inverter, built the same way as the [Shelly Dashboard](https://github.com/evilbunny2008/ShellyDashboard). A Node-RED flow polls the inverter over Modbus TCP and publishes readings to MQTT, a logger writes them to MariaDB (one row a minute, plus a live row every 2 seconds), and a small PHP dashboard shows them. Nothing leaves your network.
+
+- **Live view.** Solar (per string, and an AC-coupled array on the inverter's CT2), home load, grid import/export with voltage and frequency, and battery state of charge and charge/discharge power, refreshed every 2 seconds, plus today's energy for each.
+- **History.** Day view with a 1-minute power curve (solar, home, grid, battery, SoC) and hourly energy. Month and year views with daily and monthly energy.
+- **Energy balance.** The energy chart puts sources (solar, grid import, battery discharge) above zero and where the energy went (home, export, battery charge) below it. The totals include self-consumption and self-sufficiency.
+- **Exact totals when counters are available.** If your poller publishes the inverter's lifetime kWh counters, totals for any period are counter differences, so gaps lose nothing. Without counters, energy is integrated from the minute averages.
+- Same login, look and behaviour as the Shelly dashboard: bcrypt logins, signed cookies, brute-force throttling, light/dark themes, time-zone and DST aware.
+
+## How it fits together
+
+```
+FoxESS inverter ──Modbus TCP──▶ poller ──▶ MQTT foxess/live        (1 s power readings)
+                                        ├──▶ MQTT foxess/energy      (60 s lifetime kWh counters, retained)
+                                        └──▶ MQTT foxess/settings/*  (30 s work mode and SoC limits, retained)
+                                                        │
+                                   logger ◀─────────────┘
+                              map fields → minute aggregate ──▶ MariaDB fox_minute (1 row / minute)
+                                                          └──▶ MariaDB fox_live   (latest reading, every 2 s)
+                                                                        │
+                                                   PHP dashboard (api.php) ◀┘
+```
+
+## Installation
+
+### 1. Get the code
+
+```sh
+git clone https://github.com/evilbunny2008/FoxESSDashboard.git /usr/src/FoxESSDashboard
+ln -s /usr/src/FoxESSDashboard /var/www/foxess     # or point your vhost root at it
+```
+
+### 2. Configure
+
+```sh
+cd /usr/src/FoxESSDashboard
+cp config.php.sample config.php
+chgrp www-data config.php && chmod 640 config.php
+openssl rand -hex 32        # paste into 'secret'
+```
+
+| Key | Purpose |
+|---|---|
+| `db` | Database connection. |
+| `tz` | Time zone for day, month and year boundaries. |
+| `secret` | **Required.** At least 32 random characters; signs login cookies. Changing it logs everyone out. |
+| `title` | Page title. |
+| `battery` | `false` hides the battery tile, series and totals. |
+| `strings` | Number of PV strings shown on the Solar tile (`0` hides them). |
+| `ac` | `true` when an AC-coupled array is on the inverter's CT2: it gets its own **Solar (AC)** tile, and is shown on the charts and in the totals and counted in self-consumption. |
+| `stale` | Seconds without a new reading before the live view shows offline (default 60). |
+
+### 3. Create the tables
+
+If the database and user already exist, load `setup/schema.sql` into it. Otherwise `sh setup/install-db.sh` creates the database, tables and a user with SELECT, INSERT and UPDATE rights from the values in `config.php`.
+
+### 4. Import the Node-RED flow
+
+You need an RS485-to-Modbus-TCP bridge (or a LAN Modbus port) on the inverter, and in Node-RED [`node-red-contrib-modbus`](https://flows.nodered.org/node/node-red-contrib-modbus), [`node-red-node-mysql`](https://flows.nodered.org/node/node-red-node-mysql) and an MQTT broker.
+
+1. Import `setup/node-red-foxess-logger.json` (Menu → Import). This adds a **FoxESS Logger** tab.
+2. Open the nodes flagged as unconfigured and select **your own** Modbus client (the bridge's IP, port 502, unit ID **247**, the FoxESS default) and MQTT broker.
+3. Open the **modbus db** config node and enter the DB user and password from `config.php`.
+4. Deploy. The **map fields** node shows the current PV, grid and SoC, and **minute aggregate** shows each minute it writes.
+
+The tab has these parts, all for an H1 G2 (other models may use other registers):
+
+- **Live poller.** Every second reads holding registers 31006–31026 (grid, load, CT2, battery, temperatures), 39070–39073 (PV string voltage and current) and 39280–39282 (PV string power), and publishes one JSON object on `foxess/live`.
+- **Energy counters.** Every 60 seconds reads 32000–32023 and publishes the lifetime and today kWh counters, retained, on `foxess/energy`.
+- **Settings.** Every 30 seconds reads work mode (41000), min SoC (41009), max SoC (41010) and min SoC on grid (41011), retained, on `foxess/settings/<name>`.
+- **Writes.** A non-retained message on `foxess/set/<work_mode|min_soc|max_soc|min_soc_on_grid>` writes that setting. Values are checked first (work mode 0, 1, 2 or 4, or its name; SoC 10–100 with min ≤ min on grid ≤ max), retained messages are ignored so a reconnect never replays a write, and a value equal to the one last read is skipped. Delete these nodes if you don't want anything on your broker to be able to change the inverter.
+- **Logger.** Its **mqtt in** topic, `foxess/+`, picks up `foxess/live` and `foxess/energy`; **map fields** turns them into the fields below and **minute aggregate** writes `fox_minute` and `fox_live`. If you use a different poller, edit **map fields** (a copy is in `setup/map-fields.js`) and delete the poller nodes.
+
+### 5. Add a login
+
+```sh
+php setup/passwd.php admin          # generates and prints a random password
+```
+
+`setup/passwd.php` works exactly like the Shelly one (`-p`, `-l`, `-d`).
+
+## Mapped fields
+
+**map fields** turns the poller's payloads into these fields. It keeps the counters from the latest `foxess/energy` message and adds them to each `foxess/live` reading; `grid_ct` (+ export) is flipped to + import. Only `pv`, `grid` and `soc` are really needed; leave anything you don't have as `null`.
+
+| Field | Unit | |
+|---|---|---|
+| `pv1`, `pv2` | W | Per-string PV power. `pv` is their sum if not given. |
+| `pv` | W | Total PV power (the DC strings) |
+| `ct2` | W | The inverter's second CT, for an AC-coupled array: + producing. No lifetime counter, so its energy is always integrated from the minute averages. |
+| `load` | W | House load. If not given, worked out as `pv + grid + battery`. |
+| `grid` | W | **+ importing**, − exporting |
+| `battery` | W | **+ discharging**, − charging |
+| `soc` | % | Battery state of charge |
+| `bat_v`, `bat_temp`, `inv_temp` | V, °C, °C | Battery voltage and temperature, inverter temperature |
+| `grid_v`, `freq` | V, Hz | Grid voltage and frequency |
+| `pv_kwh`, `load_kwh`, `import_kwh`, `export_kwh`, `charge_kwh`, `discharge_kwh` | kWh | The inverter's **lifetime** counters |
+
+If your grid or battery sign is the other way round, put a minus in front in **map fields**.
+
+FoxESS counters usually have 0.1 kWh resolution, so with counters the hourly bars are in 0.1 kWh steps. Daily and longer totals are exact. Each flow picks its method for the period shown: counters if any are logged in that period, otherwise integration.
+
+### Upgrading an existing install
+
+Databases created before the `ct2` column need it added once, before the new logger flow is deployed (the flow's insert names every column, so without it each minute row would be refused):
+
+```sql
+ALTER TABLE fox_minute ADD COLUMN ct2 FLOAT DEFAULT NULL AFTER pv2;
+```
+
+## Reference
+
+### Database
+
+| Table | |
+|---|---|
+| `fox_minute` | One row per minute, primary key `ts` (Unix time of the minute start, UTC). Power columns are 1-minute averages; grid and battery are stored as separate import/export and charge/discharge averages (`g_imp`, `g_exp`, `b_chg`, `b_dis`), so integration stays exact when the sign flips within a minute. `e_*` are the lifetime counters at the end of the minute. About 525,000 rows a year. |
+| `fox_live` | A single row (`id = 1`) holding the latest mapped reading as JSON. |
+
+### API
+
+All endpoints need a signed-in session and return JSON (`401` otherwise).
+
+| Request | Returns |
+|---|---|
+| `api.php?a=live` | Latest reading, its age and whether it is stale |
+| `api.php?a=day&date=YYYY-MM-DD` | Minute power curve and hourly energy |
+| `api.php?a=month&month=YYYY-MM` | Daily energy |
+| `api.php?a=year&year=YYYY` | Monthly energy |
+
+## Files
+
+| Path | |
+|---|---|
+| `index.php` | Dashboard |
+| `login.php`, `auth.php` | Sign-in page and session handling |
+| `api.php` | JSON API |
+| `config.php.sample` | Configuration template (`config.php` is gitignored) |
+| `chart.js` | Bundled [Chart.js](https://www.chartjs.org) 4.5.1 (MIT) |
+| `setup/schema.sql`, `setup/install-db.sh` | Database schema and installer |
+| `setup/node-red-foxess-logger.json` | Node-RED flow: Modbus poller, settings reads and writes, and logger |
+| `setup/map-fields.js` | Copy of the **map fields** function |
+| `setup/passwd.php` | User management (CLI only) |
+
+`setup/` holds no secrets, but you can block it from the web, e.g. in nginx: `location ^~ /setup/ { deny all; }`.
+
+## License
+
+Released into the public domain; see [LICENSE](LICENSE). Chart.js is MIT licensed.
