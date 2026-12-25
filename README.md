@@ -101,14 +101,6 @@ If your grid or battery sign is the other way round, put a minus in front in **m
 
 FoxESS counters usually have 0.1 kWh resolution, so with counters the hourly bars are in 0.1 kWh steps. Daily and longer totals are exact. Each flow picks its method for the period shown: counters if any are logged in that period, otherwise integration.
 
-### Upgrading an existing install
-
-Databases created before the `ct2` column need it added once, before the new logger flow is deployed (the flow's insert names every column, so without it each minute row would be refused):
-
-```sql
-ALTER TABLE fox_minute ADD COLUMN ct2 FLOAT DEFAULT NULL AFTER pv2;
-```
-
 ## Reference
 
 ### Database
