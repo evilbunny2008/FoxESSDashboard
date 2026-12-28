@@ -254,11 +254,12 @@ function drawEnergy(d) {
 		labels: d.labels,
 		datasets: FLOWS.map(f => ({
 			label: f.label, data: d.energy[f.k].data.map(x => x * f.sign),
-			backgroundColor: css(f.c), borderRadius: 2, stack: f.sign > 0 ? 'in' : 'out'
+			backgroundColor: css(f.c), borderRadius: 2, stack: 'flow'   // one stack: sources go above zero, uses below, in a single column
 		}))
 	};
 	const opt = {
 		responsive: true, maintainAspectRatio: false, animation: false,
+		interaction: { mode: 'index', intersect: false },
 		scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, ticks: { callback: v => fmt(Math.abs(v), 1) } } },
 		plugins: { legend: { labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: it => `${it.dataset.label}: ${fmt(Math.abs(it.parsed.y), 2)} kWh` } } }
 	};
