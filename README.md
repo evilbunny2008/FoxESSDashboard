@@ -50,6 +50,7 @@ openssl rand -hex 32        # paste into 'secret'
 | `strings` | Number of PV strings shown on the Solar tile (`0` hides them). |
 | `ac` | `true` when an AC-coupled array is on the inverter's CT2: it gets its own **Solar (AC)** tile, and is shown on the charts and in the totals and counted in self-consumption. |
 | `stale` | Seconds without a new reading before the live view shows offline (default 60). |
+| `free_import` | Free grid import windows in local time, e.g. `[['11:00', '14:00']]`. Import inside them is shown as its own *Grid import (free)* series and total, apart from paid import, worked out from the inverter's import counter to the minute. Empty (the default) turns it off. |
 
 ### 3. Create the tables
 

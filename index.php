@@ -17,11 +17,11 @@ $title = $cfg['title'] ?? 'Solar Monitor';
 <style>
 :root {
 	--bg: #f6f7f9; --card: #fff; --text: #1b1f24; --muted: #6a737d; --line: #e3e6ea; --accent: #c9821f;
-	--pv: #e9a23b; --ac: #8fb339; --load: #3a6ea5; --imp: #d1495b; --exp: #2a9d8f; --chg: #7b5ea7; --dis: #b48ad8; --soc: #6a737d;
+	--pv: #e9a23b; --ac: #8fb339; --load: #3a6ea5; --imp: #d1495b; --exp: #2a9d8f; --chg: #7b5ea7; --dis: #b48ad8; --soc: #6a737d; --free: #f2a7b0;
 }
 @media (prefers-color-scheme: dark) {
 	:root { --bg: #111418; --card: #1a1f25; --text: #e6e8eb; --muted: #8b949e; --line: #2b323a; --accent: #e0a040;
-		--pv: #f0b85a; --ac: #b5d65a; --load: #6ea4dc; --imp: #ef6f7f; --exp: #4cc3b4; --chg: #a58bd0; --dis: #c9aef0; --soc: #8b949e; }
+		--pv: #f0b85a; --ac: #b5d65a; --load: #6ea4dc; --imp: #ef6f7f; --exp: #4cc3b4; --chg: #a58bd0; --dis: #c9aef0; --soc: #8b949e; --free: #8e3a46; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -44,7 +44,7 @@ header form { margin: 0; }
 .tile .today { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 6px; }
 .bar { height: 6px; border-radius: 3px; background: var(--line); margin: 6px 0 2px; overflow: hidden; }
 .bar b { display: block; height: 100%; width: 0; background: var(--chg); transition: width .4s; }
-.imp { color: var(--imp); } .exp { color: var(--exp); } .chg { color: var(--chg); } .dis { color: var(--chg); } .pvc { color: var(--pv); } .acc { color: var(--ac); }
+.imp { color: var(--imp); } .free { color: var(--free); } .exp { color: var(--exp); } .chg { color: var(--chg); } .dis { color: var(--chg); } .pvc { color: var(--pv); } .acc { color: var(--ac); }
 .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--card); }
 .seg button { border: 0; background: none; color: var(--text); padding: 7px 12px; font: inherit; cursor: pointer; }
@@ -89,6 +89,12 @@ const TZ = <?= json_encode($cfg['tz']) ?>;
 const BAT = <?= json_encode((bool)($cfg['battery'] ?? true)) ?>;
 const STRINGS = <?= (int)($cfg['strings'] ?? 2) ?>;
 const AC = <?= json_encode((bool)($cfg['ac'] ?? false)) ?>;   // AC-coupled array on the inverter's CT2
+// free grid import windows, local [start, end) in minutes since midnight
+const FREE = <?= json_encode(array_map(fn($w) => array_map(fn($t) => (int)explode(':', $t)[0] * 60 + (int)(explode(':', $t)[1] ?? 0), $w), $cfg['free_import'] ?? [])) ?>;
+const isFree = (d = new Date()) => {
+	const [h, m] = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: TZ }).split(':').map(Number);
+	return FREE.some(([a, b]) => h * 60 + m >= a && h * 60 + m < b);
+};
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const fmt = (v, d = 0) => v == null || !isFinite(v) ? '–' : Number(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
 const kw = w => w == null ? '– W' : Math.abs(w) >= 1000 ? fmt(Math.abs(w) / 1000, 2) + ' kW' : fmt(Math.abs(w)) + ' W';
@@ -103,14 +109,15 @@ const ymd = d => d.toLocaleDateString('en-CA', { timeZone: TZ });  // YYYY-MM-DD
 
 // energy flows: sources plot above zero, where the energy went plots below
 const FLOWS = [
-	{ k: 'import',    label: 'Grid import',       c: '--imp',  sign: 1 },
+	{ k: 'import',    label: FREE.length ? 'Grid import (paid)' : 'Grid import', c: '--imp', sign: 1 },
+	{ k: 'free',      label: 'Grid import (free)', c: '--free', sign: 1, free: true },
 	{ k: 'export',    label: 'Grid export',       c: '--exp',  sign: -1 },
 	{ k: 'charge',    label: 'Battery charge',    c: '--chg',  sign: -1, bat: true },
 	{ k: 'discharge', label: 'Battery discharge', c: '--dis',  sign: 1, bat: true },
 	{ k: 'pv',        label: AC ? 'Solar (DC)' : 'Solar', c: '--pv', sign: 1 },
 	{ k: 'ac',        label: 'Solar (AC)',        c: '--ac',   sign: 1, ac: true },
 	{ k: 'load',      label: 'Home',              c: '--load', sign: -1 },
-].filter(f => (BAT || !f.bat) && (AC || !f.ac));   // same order as the Shelly dashboard: mains, battery, solar (+ home)
+].filter(f => (BAT || !f.bat) && (AC || !f.ac) && (FREE.length || !f.free));   // same order as the Shelly dashboard: mains, battery, solar (+ home)
 
 let view = 'day', cur = new Date(ymd(new Date()) + 'T12:00:00'), todayE = null;
 let powerChart, energyChart;
@@ -162,9 +169,11 @@ async function live() {
 		`Today: ${T('load')} kWh`);
 
 	const g = v.grid ?? 0, gc = Math.abs(g) < IDLE ? '' : g > 0 ? 'imp' : 'exp';
-	tile('grid', kw(g), gc, gc ? (g > 0 ? 'Importing' : 'Exporting') : 'Idle', gc,
+	const fr = FREE.length && isFree();
+	tile('grid', kw(g), gc, (gc ? (g > 0 ? 'Importing' : 'Exporting') : 'Idle') + (fr ? ' · free import now' : ''), gc,
 		[v.grid_v != null && fmt(v.grid_v, 1) + ' V', v.freq != null && fmt(v.freq, 2) + ' Hz'].filter(Boolean).join(' · '),
-		`Today: <span class="imp">in ${T('import')}</span> · <span class="exp">out ${T('export')}</span> kWh`);
+		`Today: <span class="imp">in ${T('import')}</span>` + (FREE.length ? ` <span class="free">+ ${T('free')} free</span>` : '') +
+		` · <span class="exp">out ${T('export')}</span> kWh`);
 
 	if (BAT) {
 		const b = v.battery ?? 0, bc = Math.abs(b) < IDLE ? '' : 'chg';
@@ -270,13 +279,15 @@ function drawEnergy(d) {
 function drawTotals(d) {
 	const t = k => d.energy[k].total;
 	const solar = t('pv') + (AC ? t('ac') : 0);
+	const imp = t('import') + (FREE.length ? t('free') : 0);
 	const pct = (a, b) => b > 0 ? fmt(Math.max(0, Math.min(100, a / b * 100))) + ' %' : '–';
 	const cell = (label, val, c) => `<div><span>${c ? `<i style="background:var(${c})"></i>` : ''}${label}</span><b>${val}</b></div>`;
 	document.getElementById('totals').innerHTML =
 		FLOWS.map(f => cell(f.label, fmt(t(f.k), 2) + ' kWh', f.c)).join('') +
 		(AC ? cell('Solar (total)', fmt(solar, 2) + ' kWh') : '') +
+		(FREE.length ? cell('Grid import (total)', fmt(imp, 2) + ' kWh') : '') +
 		cell('Self-consumption', pct(solar - t('export'), solar)) +
-		cell('Self-sufficiency', pct(t('load') - t('import'), t('load')));
+		cell('Self-sufficiency', pct(t('load') - imp, t('load')));
 }
 
 async function today() {

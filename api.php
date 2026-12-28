@@ -4,6 +4,8 @@
 //   ?a=day&date=YYYY-MM-DD          minute power curve + hourly energy for one local day
 //   ?a=month&month=YYYY-MM          daily energy for one month
 //   ?a=year&year=YYYY               monthly energy for one year
+// With 'free_import' set in config.php, energy.import is the paid import only and energy.free
+// is what was imported inside the free windows.
 require __DIR__ . '/auth.php';
 require_login(true);
 
@@ -80,10 +82,79 @@ function energy(PDO $pdo, int $from, int $to, string $bucketFmt): array
 	return $res;
 }
 
+// Free-import windows ('free_import' in config.php, local "HH:MM" pairs) as epoch ranges
+// [a, b) for every local day overlapping $from..$to. Built per day, so DST shifts are handled.
+function freeWindows(array $cfg, DateTimeZone $tz, int $from, int $to): array
+{
+	$out = [];
+	if (empty($cfg['free_import'])) return $out;
+	$day = (new DateTimeImmutable("@$from"))->setTimezone($tz)->setTime(0, 0);
+	for (; $day->getTimestamp() < $to; $day = $day->modify('+1 day')) {
+		foreach ($cfg['free_import'] as [$s, $e]) {
+			[$sh, $sm] = array_map('intval', explode(':', $s));
+			[$eh, $em] = array_map('intval', explode(':', $e));
+			$a = max($from, $day->setTime($sh, $sm)->getTimestamp());
+			$b = min($to, $eh === 24 ? $day->modify('+1 day')->getTimestamp() : $day->setTime($eh, $em)->getTimestamp());
+			if ($b > $a) $out[] = [$a, $b];
+		}
+	}
+	return $out;
+}
+
+// Grid import (kWh) between $a and $b: the lifetime counter at the end of the minute before
+// each boundary, so the split is exact to the minute; integrates g_imp if no counter is near.
+// $prefetch seeds the cache with many boundaries in one query (normally every minute has a row).
+function importBetween(PDO $pdo, int $a, int $b, array $prefetch = []): float
+{
+	static $at = [], $st = null;
+	if ($prefetch) {
+		foreach (array_chunk($prefetch, 1000) as $ch) {
+			$q = $pdo->prepare('SELECT ts, e_import FROM fox_minute WHERE e_import IS NOT NULL AND ts IN (' . implode(',', array_fill(0, count($ch), '?')) . ')');
+			$q->execute(array_map(fn($t) => $t - 60, $ch));
+			foreach ($q as $r) $at[$r['ts'] + 60] = (float)$r['e_import'];
+		}
+		return 0;
+	}
+	$st ??= $pdo->prepare('SELECT e_import FROM fox_minute WHERE ts < ? AND ts >= ? AND e_import IS NOT NULL ORDER BY ts DESC LIMIT 1');
+	$c = function (int $t) use ($st, &$at) {
+		if (!array_key_exists($t, $at)) { $st->execute([$t, $t - 7200]); $v = $st->fetchColumn(); $at[$t] = $v === false ? null : (float)$v; }
+		return $at[$t];
+	};
+	$ca = $c($a); $cb = $c($b);
+	if ($ca !== null && $cb !== null) return max(0, $cb - $ca);
+	$q = $pdo->prepare('SELECT SUM(GREATEST(g_imp, 0)) FROM fox_minute WHERE ts >= ? AND ts < ?');
+	$q->execute([$a, $b]);
+	return (float)$q->fetchColumn() / 60000;
+}
+
+// Move the import that fell inside the free windows out of 'import' (now paid) into 'free'.
+function splitFree(PDO $pdo, array $energy, array $windows, string $bucketFmt): array
+{
+	if (!$windows) return $energy;
+	$hourly = str_contains($bucketFmt, 'H');
+	// skip windows with no data at all (before logging began, or still to come)
+	[$lo, $hi] = $pdo->query('SELECT MIN(ts), MAX(ts) FROM fox_minute')->fetch(PDO::FETCH_NUM);
+	$windows = array_filter($windows, fn($w) => $lo !== null && $w[1] > $lo && $w[0] <= $hi);
+	if ($windows) importBetween($pdo, 0, 0, array_merge(...array_values($windows)));
+	foreach ($windows as [$a, $b]) {
+		// hourly buckets are UTC-hour epochs (as in energy()), so cut the window at each hour
+		$cuts = [$a];
+		if ($hourly) for ($t = intdiv($a, 3600) * 3600 + 3600; $t < $b; $t += 3600) $cuts[] = $t;
+		$cuts[] = $b;
+		for ($i = 0; $i + 1 < count($cuts); $i++) {
+			$l = date($bucketFmt, $cuts[$i]);
+			$v = min(importBetween($pdo, $cuts[$i], $cuts[$i + 1]), $energy['import'][$l] ?? 0);
+			$energy['free'][$l] = ($energy['free'][$l] ?? 0) + $v;
+			$energy['import'][$l] = ($energy['import'][$l] ?? 0) - $v;
+		}
+	}
+	return $energy;
+}
+
 function buckets(array $energy, array $labels): array
 {
 	$out = [];
-	foreach (FLOWS as $k => $_) {
+	foreach (array_merge(array_keys(FLOWS), isset($energy['free']) ? ['free'] : []) as $k) {
 		$v = array_map(fn($l) => round($energy[$k][$l] ?? 0, 3), $labels);
 		$out[$k] = ['data' => $v, 'total' => round(array_sum($v), 2)];
 	}
@@ -120,7 +191,8 @@ try {
 		$labels = array_values(array_unique($labels));   // DST fall-back repeats an hour
 		out(['date' => $d->format('Y-m-d'), 'from' => $from, 'to' => $to,
 			'labels' => array_map(fn($l) => substr($l, 11) . ':00', $labels),
-			'energy' => buckets(energy($pdo, $from, $to, 'Y-m-d H'), $labels), 'power' => $power]);
+			'energy' => buckets(splitFree($pdo, energy($pdo, $from, $to, 'Y-m-d H'), freeWindows($cfg, $tz, $from, $to), 'Y-m-d H'), $labels),
+			'power' => $power]);
 
 	case 'month':
 		$d = DateTimeImmutable::createFromFormat('!Y-m', $_GET['month'] ?? '', $tz) ?: new DateTimeImmutable('first day of this month midnight', $tz);
@@ -128,8 +200,9 @@ try {
 		$to   = $d->modify('+1 month')->getTimestamp();
 		$labels = [];
 		for ($x = $d; $x->getTimestamp() < $to; $x = $x->modify('+1 day')) $labels[] = $x->format('Y-m-d');
+		$pdo = db($cfg);
 		out(['month' => $d->format('Y-m'), 'labels' => array_map(fn($l) => (int)substr($l, 8), $labels),
-			'energy' => buckets(energy(db($cfg), $from, $to, 'Y-m-d'), $labels)]);
+			'energy' => buckets(splitFree($pdo, energy($pdo, $from, $to, 'Y-m-d'), freeWindows($cfg, $tz, $from, $to), 'Y-m-d'), $labels)]);
 
 	case 'year':
 		$y = preg_match('/^\d{4}$/', $_GET['year'] ?? '') ? (int)$_GET['year'] : (int)date('Y');
@@ -138,8 +211,9 @@ try {
 		$to   = $d->modify('+1 year')->getTimestamp();
 		$labels = [];
 		for ($m = 1; $m <= 12; $m++) $labels[] = sprintf('%04d-%02d', $y, $m);
+		$pdo = db($cfg);
 		out(['year' => $y, 'labels' => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'],
-			'energy' => buckets(energy(db($cfg), $from, $to, 'Y-m'), $labels)]);
+			'energy' => buckets(splitFree($pdo, energy($pdo, $from, $to, 'Y-m'), freeWindows($cfg, $tz, $from, $to), 'Y-m'), $labels)]);
 
 	default:
 		out(['error' => 'unknown action'], 400);
