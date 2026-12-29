@@ -20,8 +20,11 @@ CREATE TABLE IF NOT EXISTS fox_minute (
 	soc     FLOAT,                               -- battery state of charge %
 	bat_v   FLOAT, bat_t  FLOAT, inv_t FLOAT,    -- battery V, battery °C, inverter °C
 	grid_v  FLOAT, freq   FLOAT,
+	pv1_v   FLOAT, pv2_v  FLOAT,                 -- PV string voltages
 	e_pv DOUBLE, e_load DOUBLE, e_import DOUBLE, e_export DOUBLE, e_charge DOUBLE, e_discharge DOUBLE
 ) ENGINE=InnoDB;
+-- tables made before the string voltages were logged
+ALTER TABLE fox_minute ADD COLUMN IF NOT EXISTS pv1_v FLOAT AFTER freq, ADD COLUMN IF NOT EXISTS pv2_v FLOAT AFTER pv1_v;
 
 -- Latest reading (single row, id = 1), refreshed every 2 s for the live tiles.
 CREATE TABLE IF NOT EXISTS fox_live (

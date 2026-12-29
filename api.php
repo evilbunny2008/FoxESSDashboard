@@ -5,7 +5,8 @@
 //   ?a=month&month=YYYY-MM          daily energy for one month
 //   ?a=year&year=YYYY               monthly energy for one year
 // With 'free_import' set in config.php, energy.import is the paid import only and energy.free
-// is what was imported inside the free windows.
+// is what was imported inside the free windows. energy.load stays the whole house load, and is
+// also given split as energy.home_free (inside the windows) and energy.home_rest (outside).
 require __DIR__ . '/auth.php';
 require_login(true);
 
@@ -101,41 +102,45 @@ function freeWindows(array $cfg, DateTimeZone $tz, int $from, int $to): array
 	return $out;
 }
 
-// Grid import (kWh) between $a and $b: the lifetime counter at the end of the minute before
-// each boundary, so the split is exact to the minute; integrates g_imp if no counter is near.
+// Energy (kWh) of flow $k between $a and $b: the lifetime counter at the end of the minute before
+// each boundary, so the split is exact to the minute; integrates the power if no counter is near.
 // $prefetch seeds the cache with many boundaries in one query (normally every minute has a row).
-function importBetween(PDO $pdo, int $a, int $b, array $prefetch = []): float
+function energyBetween(PDO $pdo, string $k, int $a, int $b, array $prefetch = []): float
 {
-	static $at = [], $st = null;
+	static $at = [], $st = [];
+	[$col, $pow] = FLOWS[$k];
 	if ($prefetch) {
 		foreach (array_chunk($prefetch, 1000) as $ch) {
-			$q = $pdo->prepare('SELECT ts, e_import FROM fox_minute WHERE e_import IS NOT NULL AND ts IN (' . implode(',', array_fill(0, count($ch), '?')) . ')');
+			$q = $pdo->prepare("SELECT ts, $col FROM fox_minute WHERE $col IS NOT NULL AND ts IN (" . implode(',', array_fill(0, count($ch), '?')) . ')');
 			$q->execute(array_map(fn($t) => $t - 60, $ch));
-			foreach ($q as $r) $at[$r['ts'] + 60] = (float)$r['e_import'];
+			foreach ($q as $r) $at[$k][$r['ts'] + 60] = (float)$r[$col];
 		}
 		return 0;
 	}
-	$st ??= $pdo->prepare('SELECT e_import FROM fox_minute WHERE ts < ? AND ts >= ? AND e_import IS NOT NULL ORDER BY ts DESC LIMIT 1');
-	$c = function (int $t) use ($st, &$at) {
-		if (!array_key_exists($t, $at)) { $st->execute([$t, $t - 7200]); $v = $st->fetchColumn(); $at[$t] = $v === false ? null : (float)$v; }
-		return $at[$t];
+	$st[$k] ??= $pdo->prepare("SELECT $col FROM fox_minute WHERE ts < ? AND ts >= ? AND $col IS NOT NULL ORDER BY ts DESC LIMIT 1");
+	$c = function (int $t) use ($k, $st, &$at) {
+		if (!array_key_exists($t, $at[$k] ?? [])) { $st[$k]->execute([$t, $t - 7200]); $v = $st[$k]->fetchColumn(); $at[$k][$t] = $v === false ? null : (float)$v; }
+		return $at[$k][$t];
 	};
 	$ca = $c($a); $cb = $c($b);
 	if ($ca !== null && $cb !== null) return max(0, $cb - $ca);
-	$q = $pdo->prepare('SELECT SUM(GREATEST(g_imp, 0)) FROM fox_minute WHERE ts >= ? AND ts < ?');
+	$q = $pdo->prepare("SELECT SUM(GREATEST($pow, 0)) FROM fox_minute WHERE ts >= ? AND ts < ?");
 	$q->execute([$a, $b]);
 	return (float)$q->fetchColumn() / 60000;
 }
 
-// Move the import that fell inside the free windows out of 'import' (now paid) into 'free'.
+// Move the import that fell inside the free windows out of 'import' (now paid) into 'free',
+// and split the house load the same way into 'home_free' and 'home_rest'.
 function splitFree(PDO $pdo, array $energy, array $windows, string $bucketFmt): array
 {
 	if (!$windows) return $energy;
+	$energy['free'] = $energy['home_free'] = [];   // always present when windows are configured: the page expects them even before today's window
+	$energy['home_rest'] = $energy['load'] ?? [];
 	$hourly = str_contains($bucketFmt, 'H');
 	// skip windows with no data at all (before logging began, or still to come)
 	[$lo, $hi] = $pdo->query('SELECT MIN(ts), MAX(ts) FROM fox_minute')->fetch(PDO::FETCH_NUM);
 	$windows = array_filter($windows, fn($w) => $lo !== null && $w[1] > $lo && $w[0] <= $hi);
-	if ($windows) importBetween($pdo, 0, 0, array_merge(...array_values($windows)));
+	if ($windows) foreach (['import', 'load'] as $k) energyBetween($pdo, $k, 0, 0, array_merge(...array_values($windows)));
 	foreach ($windows as [$a, $b]) {
 		// hourly buckets are UTC-hour epochs (as in energy()), so cut the window at each hour
 		$cuts = [$a];
@@ -143,9 +148,11 @@ function splitFree(PDO $pdo, array $energy, array $windows, string $bucketFmt): 
 		$cuts[] = $b;
 		for ($i = 0; $i + 1 < count($cuts); $i++) {
 			$l = date($bucketFmt, $cuts[$i]);
-			$v = min(importBetween($pdo, $cuts[$i], $cuts[$i + 1]), $energy['import'][$l] ?? 0);
-			$energy['free'][$l] = ($energy['free'][$l] ?? 0) + $v;
-			$energy['import'][$l] = ($energy['import'][$l] ?? 0) - $v;
+			foreach (['import' => ['import', 'free'], 'load' => ['home_rest', 'home_free']] as $k => [$out, $in]) {
+				$v = min(energyBetween($pdo, $k, $cuts[$i], $cuts[$i + 1]), $energy[$out][$l] ?? 0);
+				$energy[$in][$l] = ($energy[$in][$l] ?? 0) + $v;
+				$energy[$out][$l] = ($energy[$out][$l] ?? 0) - $v;
+			}
 		}
 	}
 	return $energy;
@@ -154,7 +161,7 @@ function splitFree(PDO $pdo, array $energy, array $windows, string $bucketFmt): 
 function buckets(array $energy, array $labels): array
 {
 	$out = [];
-	foreach (array_merge(array_keys(FLOWS), isset($energy['free']) ? ['free'] : []) as $k) {
+	foreach (array_merge(array_keys(FLOWS), isset($energy['free']) ? ['free', 'home_free', 'home_rest'] : []) as $k) {
 		$v = array_map(fn($l) => round($energy[$k][$l] ?? 0, 3), $labels);
 		$out[$k] = ['data' => $v, 'total' => round(array_sum($v), 2)];
 	}
@@ -178,13 +185,13 @@ try {
 		$to   = $d->modify('+1 day')->getTimestamp();   // DST-safe (23/25 h days)
 		$pdo  = db($cfg);
 
-		$st = $pdo->prepare('SELECT ts, pv, load_p, g_imp - g_exp AS grid, b_dis - b_chg AS bat, soc, ct2
+		$st = $pdo->prepare('SELECT ts, pv, load_p, g_imp - g_exp AS grid, b_dis - b_chg AS bat, soc, ct2, grid_v, bat_v, pv1_v, pv2_v
 			FROM fox_minute WHERE ts >= ? AND ts < ? ORDER BY ts');
 		$st->execute([$from, $to]);
 		$r1 = fn($v) => $v === null ? null : round($v, 1);
 		$power = [];
 		foreach ($st as $r) {
-			$power[] = [(int)$r['ts'], $r1($r['pv']), $r1($r['load_p']), $r1($r['grid']), $r1($r['bat']), $r1($r['soc']), $r1($r['ct2'])];
+			$power[] = [(int)$r['ts'], $r1($r['pv']), $r1($r['load_p']), $r1($r['grid']), $r1($r['bat']), $r1($r['soc']), $r1($r['ct2']), $r1($r['grid_v']), $r1($r['bat_v']), $r1($r['pv1_v']), $r1($r['pv2_v'])];
 		}
 		$labels = [];
 		for ($t = $from; $t < $to; $t += 3600) $labels[] = date('Y-m-d H', $t);

@@ -3,7 +3,7 @@
 A self-hosted dashboard for a FoxESS hybrid inverter, built the same way as the [Shelly Dashboard](https://github.com/evilbunny2008/ShellyDashboard). A Node-RED flow polls the inverter over Modbus TCP and publishes readings to MQTT, a logger writes them to MariaDB (one row a minute, plus a live row every 2 seconds), and a small PHP dashboard shows them. Nothing leaves your network.
 
 - **Live view.** Solar (per string, and an AC-coupled array on the inverter's CT2), home load, grid import/export with voltage and frequency, and battery state of charge and charge/discharge power, refreshed every 2 seconds, plus today's energy for each.
-- **History.** Day view with a 1-minute power curve (solar, home, grid, battery, SoC) and hourly energy. Month and year views with daily and monthly energy.
+- **History.** Day view with a 1-minute power curve (solar, home, grid, battery, SoC), grid, battery and PV string voltage, and hourly energy. Month and year views with daily and monthly energy.
 - **Energy balance.** The energy chart puts sources (solar, grid import, battery discharge) above zero and where the energy went (home, export, battery charge) below it. The totals include self-consumption and self-sufficiency.
 - **Exact totals when counters are available.** If your poller publishes the inverter's lifetime kWh counters, totals for any period are counter differences, so gaps lose nothing. Without counters, energy is integrated from the minute averages.
 - Same login, look and behaviour as the Shelly dashboard: bcrypt logins, signed cookies, brute-force throttling, light/dark themes, time-zone and DST aware.
@@ -50,7 +50,7 @@ openssl rand -hex 32        # paste into 'secret'
 | `strings` | Number of PV strings shown on the Solar tile (`0` hides them). |
 | `ac` | `true` when an AC-coupled array is on the inverter's CT2: it gets its own **Solar (AC)** tile, and is shown on the charts and in the totals and counted in self-consumption. |
 | `stale` | Seconds without a new reading before the live view shows offline (default 60). |
-| `free_import` | Free grid import windows in local time, e.g. `[['11:00', '14:00']]`. Import inside them is shown as its own *Grid import (free)* series and total, apart from paid import, worked out from the inverter's import counter to the minute. Empty (the default) turns it off. |
+| `free_import` | Free grid import windows in local time, e.g. `[['11:00', '14:00']]`. Import inside them is shown as its own *Grid import (free)* series and total, apart from paid import, and house load is split into *Home (free period)* and *Home (other times)*, worked out from the inverter's counters to the minute. Empty (the default) turns it off. |
 
 ### 3. Create the tables
 
@@ -88,6 +88,7 @@ php setup/passwd.php admin          # generates and prints a random password
 | Field | Unit | |
 |---|---|---|
 | `pv1`, `pv2` | W | Per-string PV power. `pv` is their sum if not given. |
+| `pv1_v`, `pv2_v` | V | PV string voltages |
 | `pv` | W | Total PV power (the DC strings) |
 | `ct2` | W | The inverter's second CT, for an AC-coupled array: + producing. No lifetime counter, so its energy is always integrated from the minute averages. |
 | `load` | W | House load. If not given, worked out as `pv + grid + battery`. |

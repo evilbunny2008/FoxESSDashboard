@@ -23,6 +23,8 @@ const grid = n(p.grid_ct);
 const r = {
   pv1:      n(p.pv1_power),
   pv2:      n(p.pv2_power),
+  pv1_v:    n(p.pv1_voltage),
+  pv2_v:    n(p.pv2_voltage),
   pv:       n(p.pv_power),
   ct2:      n(p.ct2),                 // the second CT, on the AC-coupled array: W as the inverter reports it
   load:     n(p.load_power),

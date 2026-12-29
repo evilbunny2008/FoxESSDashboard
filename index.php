@@ -17,11 +17,11 @@ $title = $cfg['title'] ?? 'Solar Monitor';
 <style>
 :root {
 	--bg: #f6f7f9; --card: #fff; --text: #1b1f24; --muted: #6a737d; --line: #e3e6ea; --accent: #c9821f;
-	--pv: #e9a23b; --ac: #8fb339; --load: #3a6ea5; --imp: #d1495b; --exp: #2a9d8f; --chg: #7b5ea7; --dis: #b48ad8; --soc: #6a737d; --free: #f2a7b0;
+	--pv: #e9a23b; --ac: #8fb339; --load: #3a6ea5; --imp: #d1495b; --exp: #2a9d8f; --chg: #7b5ea7; --dis: #b48ad8; --soc: #6a737d; --free: #f2a7b0; --hfree: #9dbfe0;
 }
 @media (prefers-color-scheme: dark) {
 	:root { --bg: #111418; --card: #1a1f25; --text: #e6e8eb; --muted: #8b949e; --line: #2b323a; --accent: #e0a040;
-		--pv: #f0b85a; --ac: #b5d65a; --load: #6ea4dc; --imp: #ef6f7f; --exp: #4cc3b4; --chg: #a58bd0; --dis: #c9aef0; --soc: #8b949e; --free: #8e3a46; }
+		--pv: #f0b85a; --ac: #b5d65a; --load: #6ea4dc; --imp: #ef6f7f; --exp: #4cc3b4; --chg: #a58bd0; --dis: #c9aef0; --soc: #8b949e; --free: #8e3a46; --hfree: #3d6288; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -79,6 +79,7 @@ header form { margin: 0; }
 
 	<div class="stack">
 		<div class="card" id="powerCard"><h2>Power (1-minute average, W)</h2><div class="chart"><canvas id="power"></canvas></div></div>
+		<div class="card" id="voltCard"><h2>Voltage (1-minute average, V)</h2><div class="chart"><canvas id="volt"></canvas></div></div>
 		<div class="card"><h2 id="energyTitle">Energy (kWh)</h2><div class="chart"><canvas id="energy"></canvas></div></div>
 		<div class="card"><h2>Totals for period</h2><div class="sums" id="totals"></div></div>
 	</div>
@@ -98,6 +99,7 @@ const isFree = (d = new Date()) => {
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const fmt = (v, d = 0) => v == null || !isFinite(v) ? '–' : Number(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
 const kw = w => w == null ? '– W' : Math.abs(w) >= 1000 ? fmt(Math.abs(w) / 1000, 2) + ' kW' : fmt(Math.abs(w)) + ' W';
+const kwh = e => e == null ? '–' : Math.abs(e) < 0.9995 ? fmt(Math.abs(e) < 0.0005 ? 0 : e * 1000) + ' Wh' : fmt(e, 2) + ' kWh';   // energy given in kWh
 const IDLE = 20;   // W below which grid/battery show as idle
 // all API calls go through here; an expired login bounces to the sign-in page
 async function api(q) {
@@ -116,11 +118,14 @@ const FLOWS = [
 	{ k: 'discharge', label: 'Battery discharge', c: '--dis',  sign: 1, bat: true },
 	{ k: 'pv',        label: AC ? 'Solar (DC)' : 'Solar', c: '--pv', sign: 1 },
 	{ k: 'ac',        label: 'Solar (AC)',        c: '--ac',   sign: 1, ac: true },
-	{ k: 'load',      label: 'Home',              c: '--load', sign: -1 },
+	...(FREE.length ? [
+		{ k: 'home_rest', label: 'Home (other times)', c: '--load',  sign: -1 },
+		{ k: 'home_free', label: 'Home (free period)', c: '--hfree', sign: -1 },
+	] : [{ k: 'load', label: 'Home',              c: '--load', sign: -1 }]),
 ].filter(f => (BAT || !f.bat) && (AC || !f.ac) && (FREE.length || !f.free));   // same order as the Shelly dashboard: mains, battery, solar (+ home)
 
 let view = 'day', cur = new Date(ymd(new Date()) + 'T12:00:00'), todayE = null;
-let powerChart, energyChart;
+let powerChart, voltChart, energyChart;
 
 Chart.defaults.color = css('--muted');
 Chart.defaults.borderColor = css('--line');
@@ -166,7 +171,7 @@ async function live() {
 	}
 
 	tile('load', kw(v.load), '', '', '', v.inv_temp != null ? `Inverter ${fmt(v.inv_temp, 1)} °C` : '',
-		`Today: ${T('load')} kWh`);
+		FREE.length ? `Today: ${T('home_rest')} + ${T('home_free')} free period kWh` : `Today: ${T('load')} kWh`);
 
 	const g = v.grid ?? 0, gc = Math.abs(g) < IDLE ? '' : g > 0 ? 'imp' : 'exp';
 	const fr = FREE.length && isFree();
@@ -212,7 +217,7 @@ function periodParam() {
 async function load() {
 	const [k, v, label] = periodParam();
 	document.getElementById('period').textContent = label;
-	document.getElementById('powerCard').style.display = view === 'day' ? '' : 'none';
+	for (const id of ['powerCard', 'voltCard']) document.getElementById(id).style.display = view === 'day' ? '' : 'none';
 	const err = document.getElementById('err'); err.textContent = '';
 	let d;
 	try {
@@ -220,7 +225,7 @@ async function load() {
 		if (!r.ok) throw new Error(d.error || r.status);
 	} catch (e) { err.textContent = 'Could not load data: ' + e.message; return; }
 
-	if (view === 'day') drawPower(d);
+	if (view === 'day') { drawPower(d); drawVolts(d); }
 	drawEnergy(d);
 	drawTotals(d);
 }
@@ -256,6 +261,36 @@ function drawPower(d) {
 	else powerChart = new Chart(document.getElementById('power'), { type: 'line', data: { datasets: ds }, options: opt });
 }
 
+// grid, battery and PV string voltage: far apart in level, so each gets its own axis
+function drawVolts(d) {
+	const line = (label, c, idx, axis) => ({
+		label, borderColor: css(c), backgroundColor: css(c), borderWidth: 1.5, pointRadius: 0, spanGaps: 180 / 3600, yAxisID: axis,
+		data: d.power.filter(r => r[idx] != null).map(r => ({ x: (r[0] - d.from) / 3600, y: r[idx] }))
+	});
+	const ds = [line('Grid', '--imp', 7, 'y')];
+	if (BAT) ds.push(line('Battery', '--chg', 8, 'bat'));
+	for (let s = 1; s <= Math.min(STRINGS, 2); s++) ds.push(line(STRINGS > 1 ? `Solar PV${s}` : 'Solar (DC)', s === 1 ? '--pv' : '--ac', 8 + s, 'pv'));
+	const hasPv = ds.some(x => x.yAxisID === 'pv' && x.data.length);
+	const opt = {
+		responsive: true, maintainAspectRatio: false, animation: false, parsing: false, normalized: true,
+		interaction: { mode: 'nearest', axis: 'x', intersect: false },
+		scales: {
+			x: { type: 'linear', min: 0, max: (d.to - d.from) / 3600, ticks: { stepSize: 3, callback: h => String(Math.floor(h)).padStart(2, '0') + ':00' } },
+			y: { title: { display: true, text: 'Grid V' }, grace: '5%' },
+			bat: { display: BAT, position: 'right', grace: '5%', grid: { drawOnChartArea: false }, title: { display: true, text: 'Battery V' } },
+			pv: { display: hasPv, position: 'right', grace: '5%', grid: { drawOnChartArea: false }, title: { display: true, text: 'Solar V' } }
+		},
+		plugins: {
+			legend: { labels: { boxWidth: 12 } },
+			tooltip: { callbacks: {
+				title: it => new Date((d.from + it[0].parsed.x * 3600) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: TZ }),
+				label: it => `${it.dataset.label}: ${fmt(it.parsed.y, 1)} V` } }
+		}
+	};
+	if (voltChart) { voltChart.data.datasets = ds; voltChart.options = opt; voltChart.update(); }
+	else voltChart = new Chart(document.getElementById('volt'), { type: 'line', data: { datasets: ds }, options: opt });
+}
+
 function drawEnergy(d) {
 	document.getElementById('energyTitle').textContent =
 		`Energy per ${view === 'day' ? 'hour' : view === 'month' ? 'day' : 'month'} (kWh): sources above, uses below`;
@@ -283,9 +318,10 @@ function drawTotals(d) {
 	const pct = (a, b) => b > 0 ? fmt(Math.max(0, Math.min(100, a / b * 100))) + ' %' : '–';
 	const cell = (label, val, c) => `<div><span>${c ? `<i style="background:var(${c})"></i>` : ''}${label}</span><b>${val}</b></div>`;
 	document.getElementById('totals').innerHTML =
-		FLOWS.map(f => cell(f.label, fmt(t(f.k), 2) + ' kWh', f.c)).join('') +
-		(AC ? cell('Solar (total)', fmt(solar, 2) + ' kWh') : '') +
-		(FREE.length ? cell('Grid import (total)', fmt(imp, 2) + ' kWh') : '') +
+		FLOWS.map(f => cell(f.label, kwh(t(f.k)), f.c)).join('') +
+		(FREE.length ? cell('Home (total)', kwh(t('load'))) : '') +   // right after the two Home cells, which end FLOWS
+		(AC ? cell('Solar (total)', kwh(solar)) : '') +
+		(FREE.length ? cell('Grid import (total)', kwh(imp)) : '') +
 		cell('Self-consumption', pct(solar - t('export'), solar)) +
 		cell('Self-sufficiency', pct(t('load') - imp, t('load')));
 }
