@@ -9,7 +9,7 @@
 --       When present, energy for any period = counter difference, so gaps lose nothing.
 CREATE TABLE IF NOT EXISTS fox_minute (
 	ts      INT UNSIGNED      NOT NULL PRIMARY KEY,
-	n       SMALLINT UNSIGNED NOT NULL,          -- readings averaged
+	n       SMALLINT UNSIGNED NOT NULL,          -- readings averaged (0 = none, last minute repeated)
 	pv      FLOAT, pv_max FLOAT,                 -- total PV power
 	pv1     FLOAT, pv2    FLOAT,                 -- per string
 	ct2     FLOAT,                               -- inverter CT2 (an AC-coupled array), + = producing

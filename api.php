@@ -7,6 +7,10 @@
 // With 'free_import' set in config.php, energy.import is the paid import only and energy.free
 // is what was imported inside the free windows. energy.load stays the whole house load, and is
 // also given split as energy.home_free (inside the windows) and energy.home_rest (outside).
+// With 'import_rates' set, energy.cost is what the import cost, and with 'export_rates' set
+// energy.earn is what the export earned, both in dollars.
+// daily holds the fixed charges for the period in dollars: the connection fee,
+// rebate and low-import credit.
 require __DIR__ . '/auth.php';
 require_login(true);
 
@@ -83,20 +87,23 @@ function energy(PDO $pdo, int $from, int $to, string $bucketFmt): array
 	return $res;
 }
 
-// Free-import windows ('free_import' in config.php, local "HH:MM" pairs) as epoch ranges
-// [a, b) for every local day overlapping $from..$to. Built per day, so DST shifts are handled.
-function freeWindows(array $cfg, DateTimeZone $tz, int $from, int $to): array
+// Daily windows from config.php ('free_import', 'import_rates' or 'export_rates': local "HH:MM" start
+// and end, and for the rates a c/kWh figure and optional daily kWh limit) as epoch ranges
+// [a, b, rate, limit] for every local day overlapping
+// $from..$to. Built per day, so DST shifts are handled.
+function windows(array $list, DateTimeZone $tz, int $from, int $to): array
 {
 	$out = [];
-	if (empty($cfg['free_import'])) return $out;
+	if (!$list) return $out;
 	$day = (new DateTimeImmutable("@$from"))->setTimezone($tz)->setTime(0, 0);
 	for (; $day->getTimestamp() < $to; $day = $day->modify('+1 day')) {
-		foreach ($cfg['free_import'] as [$s, $e]) {
+		foreach ($list as $w) {
+			[$s, $e] = $w;
 			[$sh, $sm] = array_map('intval', explode(':', $s));
 			[$eh, $em] = array_map('intval', explode(':', $e));
 			$a = max($from, $day->setTime($sh, $sm)->getTimestamp());
 			$b = min($to, $eh === 24 ? $day->modify('+1 day')->getTimestamp() : $day->setTime($eh, $em)->getTimestamp());
-			if ($b > $a) $out[] = [$a, $b];
+			if ($b > $a) $out[] = [$a, $b, (float)($w[2] ?? 0), (float)($w[3] ?? INF)];
 		}
 	}
 	return $out;
@@ -140,7 +147,7 @@ function splitFree(PDO $pdo, array $energy, array $windows, string $bucketFmt): 
 	// skip windows with no data at all (before logging began, or still to come)
 	[$lo, $hi] = $pdo->query('SELECT MIN(ts), MAX(ts) FROM fox_minute')->fetch(PDO::FETCH_NUM);
 	$windows = array_filter($windows, fn($w) => $lo !== null && $w[1] > $lo && $w[0] <= $hi);
-	if ($windows) foreach (['import', 'load'] as $k) energyBetween($pdo, $k, 0, 0, array_merge(...array_values($windows)));
+	if ($windows) foreach (['import', 'load'] as $k) energyBetween($pdo, $k, 0, 0, array_merge(array_column($windows, 0), array_column($windows, 1)));
 	foreach ($windows as [$a, $b]) {
 		// hourly buckets are UTC-hour epochs (as in energy()), so cut the window at each hour
 		$cuts = [$a];
@@ -158,10 +165,81 @@ function splitFree(PDO $pdo, array $energy, array $windows, string $bucketFmt): 
 	return $energy;
 }
 
+// Adds $key ($): energy of flow $k inside each window times its rate. Overlapping windows add up.
+function addMoney(PDO $pdo, array $energy, string $key, string $k, array $windows, string $bucketFmt): array
+{
+	$energy[$key] = [];
+	[$lo, $hi] = $pdo->query('SELECT MIN(ts), MAX(ts) FROM fox_minute')->fetch(PDO::FETCH_NUM);
+	$pieces = [];
+	foreach ($windows as $i => [$a, $b, $rate, $max]) {
+		if ($lo === null || $b <= $lo || $a > $hi) continue;
+		$b = min($b, $hi + 60);   // a window still running ends at the last row
+		if (str_contains($bucketFmt, 'H')) {
+			for ($t = intdiv($a, 3600) * 3600 + 3600; $t < $b; $t += 3600) { $pieces[] = [$a, $t, $rate, $max, $i]; $a = $t; }
+		}
+		$pieces[] = [$a, $b, $rate, $max, $i];
+	}
+	if ($pieces) energyBetween($pdo, $k, 0, 0, array_values(array_unique(array_merge(array_column($pieces, 0), array_column($pieces, 1)))));
+	$used = [];   // kWh already paid at this rate, per window, for those with a daily limit
+	foreach ($pieces as [$a, $b, $rate, $max, $i]) {
+		$l = date($bucketFmt, $a);
+		$v = min(energyBetween($pdo, $k, $a, $b), $max - ($used[$i] ?? 0));
+		$used[$i] = ($used[$i] ?? 0) + $v;
+		$energy[$key][$l] = ($energy[$key][$l] ?? 0) + $v * $rate / 100;
+	}
+	return $energy;
+}
+
+// Energy for a period, with the free-import split, import cost and export earnings if they are configured.
+function periodEnergy(PDO $pdo, array $cfg, DateTimeZone $tz, int $from, int $to, string $bucketFmt): array
+{
+	$e = splitFree($pdo, energy($pdo, $from, $to, $bucketFmt), windows($cfg['free_import'] ?? [], $tz, $from, $to), $bucketFmt);
+	foreach (['import_rates' => ['cost', 'import'], 'export_rates' => ['earn', 'export']] as $c => [$key, $k]) {
+		if (!empty($cfg[$c])) $e = addMoney($pdo, $e, $key, $k, windows($cfg[$c], $tz, $from, $to), $bucketFmt);
+	}
+	return $e;
+}
+
+// Fixed daily charges in $: 'daily_fee' and 'daily_rebate' for each day with data, and
+// 'import_credit' for each day
+// whose import inside the credit window stayed below the limit. A day is decided once its window
+// is over, or as soon as the import reaches the limit.
+function daily(PDO $pdo, array $cfg, DateTimeZone $tz, int $from, int $to, string $bucketFmt, array $labels): array
+{
+	$fee = $rebate = $credit = [];
+	[$lo, $hi] = $pdo->query('SELECT MIN(ts), MAX(ts) FROM fox_minute')->fetch(PDO::FETCH_NUM);
+	if ($lo !== null) {
+		foreach (windows([['00:00', '24:00']], $tz, $from, $to) as [$a, $b]) {
+			if ($b <= $lo || $a > $hi) continue;
+			$l = date($bucketFmt, $a);
+			$fee[$l]    = ($fee[$l] ?? 0) + ($cfg['daily_fee'] ?? 0);
+			$rebate[$l] = ($rebate[$l] ?? 0) + ($cfg['daily_rebate'] ?? 0);
+		}
+		if (!empty($cfg['import_credit'])) {
+			// from the power, sampled every second: the import counter's 0.1 kWh steps are too coarse for a small limit
+			$st = $pdo->prepare('SELECT SUM(GREATEST(g_imp, 0)) / 60000 FROM fox_minute WHERE ts >= ? AND ts < ? AND n > 0');   // not the repeated minutes
+			foreach (windows([$cfg['import_credit']], $tz, $from, $to) as [$a, $b, $max, $pay]) {
+				$st->execute([$a, $b]);
+				$kwh = $st->fetchColumn();
+				$l = date($bucketFmt, $a);
+				if ($kwh !== null && ($b <= $hi + 60 || $kwh >= $max)) $credit[$l] = ($credit[$l] ?? 0) + ($kwh < $max ? $pay : 0);
+			}
+		}
+	}
+	$out = ['fee_total' => round(array_sum($fee), 5), 'rebate_total' => round(array_sum($rebate), 5), 'credit_total' => $credit ? round(array_sum($credit), 5) : null];   // null: nothing decided yet
+	// by the hour these mean nothing, so the day view only gets the totals
+	if (!str_contains($bucketFmt, 'H')) {
+		$out['fee']    = array_map(fn($l) => round($fee[$l] ?? 0, 5), $labels);
+		$out['rebate'] = array_map(fn($l) => round($rebate[$l] ?? 0, 5), $labels);
+		$out['credit'] = array_map(fn($l) => round($credit[$l] ?? 0, 5), $labels);
+	}
+	return $out;
+}
+
 function buckets(array $energy, array $labels): array
 {
 	$out = [];
-	foreach (array_merge(array_keys(FLOWS), isset($energy['free']) ? ['free', 'home_free', 'home_rest'] : []) as $k) {
+	foreach (array_merge(array_keys(FLOWS), isset($energy['free']) ? ['free', 'home_free', 'home_rest'] : [], array_intersect(['cost', 'earn'], array_keys($energy))) as $k) {
 		$v = array_map(fn($l) => round($energy[$k][$l] ?? 0, 5), $labels);
 		$out[$k] = ['data' => $v, 'total' => round(array_sum($v), 5)];
 	}
@@ -185,21 +263,22 @@ try {
 		$to   = $d->modify('+1 day')->getTimestamp();   // DST-safe (23/25 h days)
 		$pdo  = db($cfg);
 
-		$st = $pdo->prepare('SELECT ts, pv, load_p, g_imp - g_exp AS grid, b_dis - b_chg AS bat, soc, ct2, grid_v, bat_v, pv1_v, pv2_v
+		$st = $pdo->prepare('SELECT ts, pv, load_p, g_imp - g_exp AS grid, b_dis - b_chg AS bat, soc, ct2, grid_v, bat_v, pv1_v, pv2_v, n
 			FROM fox_minute WHERE ts >= ? AND ts < ? ORDER BY ts');
 		$st->execute([$from, $to]);
 		$r1 = fn($v) => $v === null ? null : round($v, 1);
 		$r2 = fn($v) => $v === null ? null : round($v, 2);   // W
 		$power = [];
 		foreach ($st as $r) {
-			$power[] = [(int)$r['ts'], $r2($r['pv']), $r2($r['load_p']), $r2($r['grid']), $r2($r['bat']), $r1($r['soc']), $r2($r['ct2']), $r1($r['grid_v']), $r1($r['bat_v']), $r1($r['pv1_v']), $r1($r['pv2_v'])];
+			$power[] = [(int)$r['ts'], $r2($r['pv']), $r2($r['load_p']), $r2($r['grid']), $r2($r['bat']), $r1($r['soc']), $r2($r['ct2']), $r1($r['grid_v']), $r1($r['bat_v']), $r1($r['pv1_v']), $r1($r['pv2_v']), (int)($r['n'] == 0)];   // last: 1 = no readings, repeated
 		}
 		$labels = [];
 		for ($t = $from; $t < $to; $t += 3600) $labels[] = date('Y-m-d H', $t);
 		$labels = array_values(array_unique($labels));   // DST fall-back repeats an hour
 		out(['date' => $d->format('Y-m-d'), 'from' => $from, 'to' => $to,
 			'labels' => array_map(fn($l) => substr($l, 11) . ':00', $labels),
-			'energy' => buckets(splitFree($pdo, energy($pdo, $from, $to, 'Y-m-d H'), freeWindows($cfg, $tz, $from, $to), 'Y-m-d H'), $labels),
+			'energy' => buckets(periodEnergy($pdo, $cfg, $tz, $from, $to, 'Y-m-d H'), $labels),
+			'daily' => daily($pdo, $cfg, $tz, $from, $to, 'Y-m-d H', $labels),
 			'power' => $power]);
 
 	case 'month':
@@ -210,7 +289,8 @@ try {
 		for ($x = $d; $x->getTimestamp() < $to; $x = $x->modify('+1 day')) $labels[] = $x->format('Y-m-d');
 		$pdo = db($cfg);
 		out(['month' => $d->format('Y-m'), 'labels' => array_map(fn($l) => (int)substr($l, 8), $labels),
-			'energy' => buckets(splitFree($pdo, energy($pdo, $from, $to, 'Y-m-d'), freeWindows($cfg, $tz, $from, $to), 'Y-m-d'), $labels)]);
+			'energy' => buckets(periodEnergy($pdo, $cfg, $tz, $from, $to, 'Y-m-d'), $labels),
+			'daily' => daily($pdo, $cfg, $tz, $from, $to, 'Y-m-d', $labels)]);
 
 	case 'year':
 		$y = preg_match('/^\d{4}$/', $_GET['year'] ?? '') ? (int)$_GET['year'] : (int)date('Y');
@@ -221,7 +301,8 @@ try {
 		for ($m = 1; $m <= 12; $m++) $labels[] = sprintf('%04d-%02d', $y, $m);
 		$pdo = db($cfg);
 		out(['year' => $y, 'labels' => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'],
-			'energy' => buckets(splitFree($pdo, energy($pdo, $from, $to, 'Y-m'), freeWindows($cfg, $tz, $from, $to), 'Y-m'), $labels)]);
+			'energy' => buckets(periodEnergy($pdo, $cfg, $tz, $from, $to, 'Y-m'), $labels),
+			'daily' => daily($pdo, $cfg, $tz, $from, $to, 'Y-m', $labels)]);
 
 	default:
 		out(['error' => 'unknown action'], 400);

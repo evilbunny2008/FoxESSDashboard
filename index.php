@@ -61,6 +61,7 @@ header form { margin: 0; }
 .sums span { display: block; color: var(--muted); font-size: 13px; }
 .sums b { font-size: 20px; font-weight: 650; }
 .sums i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+.sums .br { grid-column: 1 / -1; margin-top: -10px; }   /* starts a new row; the margin cancels its extra gap */
 #err { color: var(--imp); }
 @media (max-width: 560px) { .chart { height: 240px; } .tile .pw { font-size: 28px; } }
 </style>
@@ -105,6 +106,12 @@ const w1 = x => {
 };
 const kw = w => w == null ? '– W' : Math.abs(w) >= 1000 ? fmt(Math.abs(w) / 1000, 2) + ' kW' : w1(Math.abs(w)) + ' W';
 const kwh = e => e == null ? '–' : Math.abs(e) < 0.9995 ? w1(e * 1000) + ' Wh' : fmt(e, 2) + ' kWh';   // energy given in kWh
+// Lines are joined across up to 15 missing minutes, dotted where readings are missing; longer gaps stay blank.
+// (Chart.js ignores the spanGaps limit once segments are styled, so the long ones are drawn clear.)
+const JOIN_MAX = 16.5 / 60;   // hours between readings
+const hop = c => c.p1.parsed.x - c.p0.parsed.x, clear = c => hop(c) > JOIN_MAX ? 'transparent' : undefined;
+const JOIN = { spanGaps: JOIN_MAX, segment: { borderDash: c => hop(c) > 1.5 / 60 || c.p1.raw?.rep ? [2, 3] : undefined, borderColor: clear, backgroundColor: clear } };
+const money = d => Math.abs(d) < 0.995 ? Number(d * 100).toLocaleString(undefined, { maximumFractionDigits: 1 }) + 'c' : '$' + fmt(d, 2);   // given in dollars
 const IDLE = 20;   // W below which grid/battery show as idle
 // all API calls go through here; an expired login bounces to the sign-in page
 async function api(q) {
@@ -129,6 +136,9 @@ const FLOWS = [
 	] : [{ k: 'load', label: 'Home',              c: '--load', sign: -1 }]),
 ].filter(f => (BAT || !f.bat) && (AC || !f.ac) && (FREE.length || !f.free));   // same order as the Shelly dashboard: mains, battery, solar (+ home)
 
+const COST = <?= json_encode(!empty($cfg['import_rates'])) ?>;   // import rates are configured
+const FEE = <?= json_encode(!empty($cfg['daily_fee'])) ?>, REBATE = <?= json_encode(!empty($cfg['daily_rebate'])) ?>, CREDIT = <?= json_encode(!empty($cfg['import_credit'])) ?>;   // fixed daily charges are configured
+const EARN = <?= json_encode(!empty($cfg['export_rates'])) ?>;   // paid export windows are configured
 let view = 'day', cur = new Date(ymd(new Date()) + 'T12:00:00'), todayE = null;
 let powerChart, voltChart, energyChart;
 
@@ -183,7 +193,7 @@ async function live() {
 	tile('grid', kw(g), gc, (gc ? (g > 0 ? 'Importing' : 'Exporting') : 'Idle') + (fr ? ' · free import now' : ''), gc,
 		[v.grid_v != null && fmt(v.grid_v, 1) + ' V', v.freq != null && fmt(v.freq, 2) + ' Hz'].filter(Boolean).join(' · '),
 		`Today: <span class="imp">in ${T('import')}</span>` + (FREE.length ? ` <span class="free">+ ${T('free')} free</span>` : '') +
-		` · <span class="exp">out ${T('export')}</span> kWh`);
+		` · <span class="exp">out ${T('export')}</span> kWh` + (COST && todayE ? ` · cost ${money(todayE.cost.total)}` : '') + (EARN && todayE ? ` · earned ${money(todayE.earn.total)}` : ''));
 
 	if (BAT) {
 		const b = v.battery ?? 0, bc = Math.abs(b) < IDLE ? '' : 'chg';
@@ -235,11 +245,21 @@ async function load() {
 	drawTotals(d);
 }
 
+// every third hour by the clock, so the labels stay right on days when daylight saving starts or ends
+function hourTicks(d) {
+	const out = [];
+	for (let x = 0; x * 3600 < d.to - d.from; x++) {
+		const h = Number(new Date((d.from + x * 3600) * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: TZ }).slice(0, 2));
+		if (h % 3 === 0) out.push({ value: x, at: String(h).padStart(2, '0') + ':00' });
+	}
+	return [...out, { value: (d.to - d.from) / 3600, at: '24:00' }];
+}
+
 function drawPower(d) {
 	const x = r => (r[0] - d.from) / 3600;
 	const line = (label, c, idx, extra = {}) => ({
-		label, borderColor: css(c), backgroundColor: css(c), borderWidth: 1.5, pointRadius: 0, spanGaps: 180 / 3600,
-		data: d.power.filter(r => r[idx] != null).map(r => ({ x: x(r), y: r[idx] })), ...extra
+		label, borderColor: css(c), backgroundColor: css(c), borderWidth: 1.5, pointRadius: 0, ...JOIN,
+		data: d.power.filter(r => r[idx] != null).map(r => ({ x: x(r), y: r[idx], rep: r[11] })), ...extra
 	});
 	const ds = [line('Grid (+ import)', '--imp', 3)];
 	if (BAT) ds.push(line('Battery (+ discharge)', '--chg', 4));
@@ -251,7 +271,7 @@ function drawPower(d) {
 		responsive: true, maintainAspectRatio: false, animation: false, parsing: false, normalized: true,
 		interaction: { mode: 'nearest', axis: 'x', intersect: false },
 		scales: {
-			x: { type: 'linear', min: 0, max: (d.to - d.from) / 3600, ticks: { stepSize: 3, callback: h => String(Math.floor(h)).padStart(2, '0') + ':00' } },
+			x: { type: 'linear', min: 0, max: (d.to - d.from) / 3600, afterBuildTicks: ax => { ax.ticks = hourTicks(d); }, ticks: { callback: (v, i, t) => t[i].at } },
 			y: { title: { display: true, text: 'W' } },
 			soc: { display: BAT, position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false }, title: { display: true, text: 'SoC %' } }
 		},
@@ -269,8 +289,8 @@ function drawPower(d) {
 // grid, battery and PV string voltage: far apart in level, so each gets its own axis
 function drawVolts(d) {
 	const line = (label, c, idx, axis) => ({
-		label, borderColor: css(c), backgroundColor: css(c), borderWidth: 1.5, pointRadius: 0, spanGaps: 180 / 3600, yAxisID: axis,
-		data: d.power.filter(r => r[idx] != null).map(r => ({ x: (r[0] - d.from) / 3600, y: r[idx] }))
+		label, borderColor: css(c), backgroundColor: css(c), borderWidth: 1.5, pointRadius: 0, ...JOIN, yAxisID: axis,
+		data: d.power.filter(r => r[idx] != null).map(r => ({ x: (r[0] - d.from) / 3600, y: r[idx], rep: r[11] }))
 	});
 	const ds = [line('Grid', '--imp', 7, 'y')];
 	if (BAT) ds.push(line('Battery', '--chg', 8, 'bat'));
@@ -280,7 +300,7 @@ function drawVolts(d) {
 		responsive: true, maintainAspectRatio: false, animation: false, parsing: false, normalized: true,
 		interaction: { mode: 'nearest', axis: 'x', intersect: false },
 		scales: {
-			x: { type: 'linear', min: 0, max: (d.to - d.from) / 3600, ticks: { stepSize: 3, callback: h => String(Math.floor(h)).padStart(2, '0') + ':00' } },
+			x: { type: 'linear', min: 0, max: (d.to - d.from) / 3600, afterBuildTicks: ax => { ax.ticks = hourTicks(d); }, ticks: { callback: (v, i, t) => t[i].at } },
 			y: { title: { display: true, text: 'Grid V' }, grace: '5%' },
 			bat: { display: BAT, position: 'right', grace: '5%', grid: { drawOnChartArea: false }, title: { display: true, text: 'Battery V' } },
 			pv: { display: hasPv, position: 'right', grace: '5%', grid: { drawOnChartArea: false }, title: { display: true, text: 'Solar V' } }
@@ -310,7 +330,9 @@ function drawEnergy(d) {
 		responsive: true, maintainAspectRatio: false, animation: false,
 		interaction: { mode: 'index', intersect: false },
 		scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, ticks: { callback: v => fmt(Math.abs(v), 1) } } },
-		plugins: { legend: { labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: it => `${it.dataset.label}: ${kwh(Math.abs(it.parsed.y))}` } } }
+		plugins: { legend: { labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: it => `${it.dataset.label}: ${kwh(Math.abs(it.parsed.y))}`,
+			footer: it => [[d.energy.cost?.data, 'Import cost'], [d.energy.earn?.data, 'Export earnings'], [d.daily.fee, 'Connection fee'], [d.daily.credit, 'Low-import credit'], [d.daily.rebate, 'Rebate']]
+				.map(([a, l]) => [l, it.length ? a?.[it[0].dataIndex] : 0]).filter(x => x[1] >= 0.0005).map(([l, v]) => `${l}: ${money(v)}`) } } }
 	};
 	if (energyChart) { energyChart.data = data; energyChart.options = opt; energyChart.update(); }
 	else energyChart = new Chart(document.getElementById('energy'), { type: 'bar', data, options: opt });
@@ -320,15 +342,24 @@ function drawTotals(d) {
 	const t = k => d.energy[k].total;
 	const solar = t('pv') + (AC ? t('ac') : 0);
 	const imp = t('import') + (FREE.length ? t('free') : 0);
+	const net = (EARN ? t('earn') : 0) + d.daily.credit_total + d.daily.rebate_total - (COST ? t('cost') : 0) - d.daily.fee_total;
 	const pct = (a, b) => b > 0 ? fmt(Math.max(0, Math.min(100, a / b * 100))) + ' %' : '–';
 	const cell = (label, val, c) => `<div><span>${c ? `<i style="background:var(${c})"></i>` : ''}${label}</span><b>${val}</b></div>`;
+	const BR = '<div class="br"></div>';
 	document.getElementById('totals').innerHTML =
 		FLOWS.map(f => cell(f.label, kwh(t(f.k)), f.c)).join('') +
 		(FREE.length ? cell('Home (total)', kwh(t('load'))) : '') +   // right after the two Home cells, which end FLOWS
 		(AC ? cell('Solar (total)', kwh(solar)) : '') +
 		(FREE.length ? cell('Grid import (total)', kwh(imp)) : '') +
-		cell('Self-consumption', pct(solar - t('export'), solar)) +
-		cell('Self-sufficiency', pct(t('load') - imp, t('load')));
+		BR + cell('Self-consumption', pct(solar - t('export'), solar)) +
+		cell('Self-sufficiency', pct(t('load') - imp, t('load'))) +
+		(COST || EARN || FEE || REBATE || CREDIT ? BR : '') +
+		(COST ? cell('Import cost', money(t('cost'))) : '') +
+		(EARN ? cell('Export earnings', money(t('earn'))) : '') +
+		(FEE ? cell('Connection fee', money(d.daily.fee_total)) : '') +
+		(CREDIT ? cell('Low-import credit', d.daily.credit_total == null ? '–' : '$' + fmt(d.daily.credit_total, 2)) : '') +
+		(REBATE ? cell('Rebate', money(d.daily.rebate_total)) : '') +
+		((COST || FEE) && (EARN || CREDIT || REBATE) ? cell(net >= 0 ? 'Net earnings' : 'Net cost', money(Math.abs(net))) : '');
 }
 
 async function today() {

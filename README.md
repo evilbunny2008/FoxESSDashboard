@@ -51,6 +51,11 @@ openssl rand -hex 32        # paste into 'secret'
 | `ac` | `true` when an AC-coupled array is on the inverter's CT2: it gets its own **Solar (AC)** tile, and is shown on the charts and in the totals and counted in self-consumption. |
 | `stale` | Seconds without a new reading before the live view shows offline (default 60). |
 | `free_import` | Free grid import windows in local time, e.g. `[['11:00', '14:00']]`. Import inside them is shown as its own *Grid import (free)* series and total, apart from paid import, and house load is split into *Home (free period)* and *Home (other times)*, worked out from the inverter's counters to the minute. Empty (the default) turns it off. |
+| `import_rates` | Import rates in local time in c/kWh including any tax, e.g. `[['00:00', '16:00', 30], ['16:00', '23:00', 45 * 1.1], ['23:00', '24:00', 30]]`. Overlapping windows add up, and import outside every window counts as free, so leave free periods out. Shown as import cost in the same places as the export earnings below, with the net of the two in the totals. Empty (the default) turns it off. |
+| `export_rates` | Paid export windows in local time with a rate in c/kWh, e.g. `[['15:00', '21:00', 3], ['17:00', '19:00', 7, 12]]`. Overlapping windows add up, and the optional fourth value limits the kWh paid per day at that rate, so this pays 2c from 4pm to 9pm, plus 8c on the first 10 kWh from 6pm to 8pm. Shown as export earnings on the grid tile, in the energy chart's popup and in the totals. Empty (the default) turns it off. |
+| `daily_fee` | Daily connection (supply) fee in dollars, including any tax, e.g. `1.50`. Counted for every day with data and included in the net cost. `0` (the default) turns it off. |
+| `daily_rebate` | Daily rebate or concession in dollars, taken off the net cost for every day with data. A bill's rebate divided by its number of days, e.g. `28.00 / 28`. `0` (the default) turns it off. |
+| `import_credit` | Daily credit for importing very little in a window, as `[start, end, kWh, dollars]`, e.g. `['17:00', '19:00', 0.05, 1]` for $1 when less than 60 Wh is imported from 6pm to 8pm. Shown as – until the window is over or the limit is reached. Empty (the default) turns it off. |
 
 ### 3. Create the tables
 
@@ -109,7 +114,7 @@ FoxESS counters usually have 0.1 kWh resolution, so with counters the hourly bar
 
 | Table | |
 |---|---|
-| `fox_minute` | One row per minute, primary key `ts` (Unix time of the minute start, UTC). Power columns are 1-minute averages; grid and battery are stored as separate import/export and charge/discharge averages (`g_imp`, `g_exp`, `b_chg`, `b_dis`), so integration stays exact when the sign flips within a minute. `e_*` are the lifetime counters at the end of the minute. About 525,000 rows a year. |
+| `fox_minute` | One row per minute, primary key `ts` (Unix time of the minute start, UTC). Power columns are 1-minute averages; grid and battery are stored as separate import/export and charge/discharge averages (`g_imp`, `g_exp`, `b_chg`, `b_dis`), so integration stays exact when the sign flips within a minute. `e_*` are the lifetime counters at the end of the minute. About 525,000 rows a year. A minute with no readings repeats the last good one with `n = 0`, for up to 15 minutes; the graphs draw it dotted. |
 | `fox_live` | A single row (`id = 1`) holding the latest mapped reading as JSON. |
 
 ### API
