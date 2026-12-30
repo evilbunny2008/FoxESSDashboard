@@ -98,8 +98,13 @@ const isFree = (d = new Date()) => {
 };
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const fmt = (v, d = 0) => v == null || !isFinite(v) ? '–' : Number(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
-const kw = w => w == null ? '– W' : Math.abs(w) >= 1000 ? fmt(Math.abs(w) / 1000, 2) + ' kW' : fmt(Math.abs(w)) + ' W';
-const kwh = e => e == null ? '–' : Math.abs(e) < 0.9995 ? fmt(Math.abs(e) < 0.0005 ? 0 : e * 1000) + ' Wh' : fmt(e, 2) + ' kWh';   // energy given in kWh
+// a W or Wh figure: up to 2 decimals below 10 and 1 below 100, only as many as the reading has
+const w1 = x => {
+	const a = Math.abs(x), d = a < 9.995 ? 2 : a < 99.95 ? 1 : 0;
+	return a < 0.005 ? '0' : Number(x).toLocaleString(undefined, { maximumFractionDigits: d });
+};
+const kw = w => w == null ? '– W' : Math.abs(w) >= 1000 ? fmt(Math.abs(w) / 1000, 2) + ' kW' : w1(Math.abs(w)) + ' W';
+const kwh = e => e == null ? '–' : Math.abs(e) < 0.9995 ? w1(e * 1000) + ' Wh' : fmt(e, 2) + ' kWh';   // energy given in kWh
 const IDLE = 20;   // W below which grid/battery show as idle
 // all API calls go through here; an expired login bounces to the sign-in page
 async function api(q) {
@@ -254,7 +259,7 @@ function drawPower(d) {
 			legend: { labels: { boxWidth: 12 } },
 			tooltip: { callbacks: {
 				title: it => new Date((d.from + it[0].parsed.x * 3600) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: TZ }),
-				label: it => `${it.dataset.label}: ${fmt(it.parsed.y)}${it.dataset.yAxisID === 'soc' ? ' %' : ' W'}` } }
+				label: it => `${it.dataset.label}: ${it.dataset.yAxisID === 'soc' ? fmt(it.parsed.y) + ' %' : w1(it.parsed.y) + ' W'}` } }
 		}
 	};
 	if (powerChart) { powerChart.data.datasets = ds; powerChart.options = opt; powerChart.update(); }
@@ -305,7 +310,7 @@ function drawEnergy(d) {
 		responsive: true, maintainAspectRatio: false, animation: false,
 		interaction: { mode: 'index', intersect: false },
 		scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, ticks: { callback: v => fmt(Math.abs(v), 1) } } },
-		plugins: { legend: { labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: it => `${it.dataset.label}: ${fmt(Math.abs(it.parsed.y), 2)} kWh` } } }
+		plugins: { legend: { labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: it => `${it.dataset.label}: ${kwh(Math.abs(it.parsed.y))}` } } }
 	};
 	if (energyChart) { energyChart.data = data; energyChart.options = opt; energyChart.update(); }
 	else energyChart = new Chart(document.getElementById('energy'), { type: 'bar', data, options: opt });

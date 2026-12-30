@@ -162,8 +162,8 @@ function buckets(array $energy, array $labels): array
 {
 	$out = [];
 	foreach (array_merge(array_keys(FLOWS), isset($energy['free']) ? ['free', 'home_free', 'home_rest'] : []) as $k) {
-		$v = array_map(fn($l) => round($energy[$k][$l] ?? 0, 3), $labels);
-		$out[$k] = ['data' => $v, 'total' => round(array_sum($v), 2)];
+		$v = array_map(fn($l) => round($energy[$k][$l] ?? 0, 5), $labels);
+		$out[$k] = ['data' => $v, 'total' => round(array_sum($v), 5)];
 	}
 	return $out;
 }
@@ -189,9 +189,10 @@ try {
 			FROM fox_minute WHERE ts >= ? AND ts < ? ORDER BY ts');
 		$st->execute([$from, $to]);
 		$r1 = fn($v) => $v === null ? null : round($v, 1);
+		$r2 = fn($v) => $v === null ? null : round($v, 2);   // W
 		$power = [];
 		foreach ($st as $r) {
-			$power[] = [(int)$r['ts'], $r1($r['pv']), $r1($r['load_p']), $r1($r['grid']), $r1($r['bat']), $r1($r['soc']), $r1($r['ct2']), $r1($r['grid_v']), $r1($r['bat_v']), $r1($r['pv1_v']), $r1($r['pv2_v'])];
+			$power[] = [(int)$r['ts'], $r2($r['pv']), $r2($r['load_p']), $r2($r['grid']), $r2($r['bat']), $r1($r['soc']), $r2($r['ct2']), $r1($r['grid_v']), $r1($r['bat_v']), $r1($r['pv1_v']), $r1($r['pv2_v'])];
 		}
 		$labels = [];
 		for ($t = $from; $t < $to; $t += 3600) $labels[] = date('Y-m-d H', $t);
