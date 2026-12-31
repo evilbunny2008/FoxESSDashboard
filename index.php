@@ -338,6 +338,14 @@ function drawEnergy(d) {
 	else energyChart = new Chart(document.getElementById('energy'), { type: 'bar', data, options: opt });
 }
 
+// the sum of a period: [label, value]. With a rebate it is given both with and without, as a
+// retailer's own figures may leave it out; a minus is for one that goes the other way
+function netCost(net, rebate) {
+	const label = net >= 0 ? 'Net earnings' : 'Net cost', usd = v => (v <= -0.005 ? '-$' : '$') + fmt(Math.abs(v), 2);
+	if (!REBATE) return [label, money(Math.abs(net))];
+	return [label + ' (with / without rebate)', [net, net - rebate].map(v => usd(net >= 0 ? v : -v)).join(' / ')];
+}
+
 function drawTotals(d) {
 	const t = k => d.energy[k].total;
 	const solar = t('pv') + (AC ? t('ac') : 0);
@@ -359,7 +367,7 @@ function drawTotals(d) {
 		(FEE ? cell('Connection fee', money(d.daily.fee_total)) : '') +
 		(CREDIT ? cell('Low-import credit', d.daily.credit_total == null ? '–' : '$' + fmt(d.daily.credit_total, 2)) : '') +
 		(REBATE ? cell('Rebate', money(d.daily.rebate_total)) : '') +
-		((COST || FEE) && (EARN || CREDIT || REBATE) ? cell(net >= 0 ? 'Net earnings' : 'Net cost', money(Math.abs(net))) : '');
+		((COST || FEE) && (EARN || CREDIT || REBATE) ? cell(...netCost(net, d.daily.rebate_total)) : '');
 }
 
 async function today() {
