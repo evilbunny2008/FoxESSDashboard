@@ -203,10 +203,11 @@ function periodEnergy(PDO $pdo, array $cfg, DateTimeZone $tz, int $from, int $to
 // Fixed daily charges in $: 'daily_fee' and 'daily_rebate' for each day with data, and
 // 'import_credit' for each day
 // whose import inside the credit window stayed below the limit. A day is decided once its window
-// is over, or as soon as the import reaches the limit.
+// is over, or as soon as the import reaches the limit; until then 'credit_open' holds what it may still pay.
 function daily(PDO $pdo, array $cfg, DateTimeZone $tz, int $from, int $to, string $bucketFmt, array $labels): array
 {
 	$fee = $rebate = $credit = [];
+	$open = 0;
 	[$lo, $hi] = $pdo->query('SELECT MIN(ts), MAX(ts) FROM fox_minute')->fetch(PDO::FETCH_NUM);
 	if ($lo !== null) {
 		foreach (windows([['00:00', '24:00']], $tz, $from, $to) as [$a, $b]) {
@@ -223,10 +224,12 @@ function daily(PDO $pdo, array $cfg, DateTimeZone $tz, int $from, int $to, strin
 				$kwh = $st->fetchColumn();
 				$l = date($bucketFmt, $a);
 				if ($kwh !== null && ($b <= $hi + 60 || $kwh >= $max)) $credit[$l] = ($credit[$l] ?? 0) + ($kwh < $max ? $pay : 0);
+				elseif ($b > $hi + 60 && strtotime(date('Y-m-d', $a)) <= $hi) $open += $pay;   // today's, not days to come
 			}
 		}
 	}
-	$out = ['fee_total' => round(array_sum($fee), 5), 'rebate_total' => round(array_sum($rebate), 5), 'credit_total' => $credit ? round(array_sum($credit), 5) : null];   // null: nothing decided yet
+	$out = ['fee_total' => round(array_sum($fee), 5), 'rebate_total' => round(array_sum($rebate), 5), 'credit_total' => $credit ? round(array_sum($credit), 5) : null,   // null: nothing decided yet
+		'credit_open' => $open];
 	// by the hour these mean nothing, so the day view only gets the totals
 	if (!str_contains($bucketFmt, 'H')) {
 		$out['fee']    = array_map(fn($l) => round($fee[$l] ?? 0, 5), $labels);

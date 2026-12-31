@@ -340,11 +340,14 @@ function drawEnergy(d) {
 
 // the sum of a period: [label, value]. With a rebate it is given both with and without, as a
 // retailer's own figures may leave it out; a minus is for one that goes the other way
-function netCost(net, rebate) {
-	const label = net >= 0 ? 'Net earnings' : 'Net cost', usd = v => (v <= -0.005 ? '-$' : '$') + fmt(Math.abs(v), 2);
+function netCost(net, rebate, note = '') {
+	const label = (net >= 0 ? 'Net earnings' : 'Net cost') + note, usd = v => (v <= -0.005 ? '-$' : '$') + fmt(Math.abs(v), 2);
 	if (!REBATE) return [label, money(Math.abs(net))];
 	return [label + ' (with / without rebate)', [net, net - rebate].map(v => usd(net >= 0 ? v : -v)).join(' / ')];
 }
+// one figure, or two while today's low-import credit can still go either way
+const netCosts = (net, daily) => (daily.credit_open > 0 ? [[net + daily.credit_open, ' if credit earned'], [net, ' if credit missed']] : [[net]])
+	.map(([v, note]) => netCost(v, daily.rebate_total, note));
 
 function drawTotals(d) {
 	const t = k => d.energy[k].total;
@@ -366,8 +369,7 @@ function drawTotals(d) {
 		(EARN ? cell('Export earnings', money(t('earn'))) : '') +
 		(FEE ? cell('Connection fee', money(d.daily.fee_total)) : '') +
 		(CREDIT ? cell('Low-import credit', d.daily.credit_total == null ? '–' : '$' + fmt(d.daily.credit_total, 2)) : '') +
-		(REBATE ? cell('Rebate', money(d.daily.rebate_total)) : '') +
-		((COST || FEE) && (EARN || CREDIT || REBATE) ? cell(...netCost(net, d.daily.rebate_total)) : '');
+		((COST || FEE) && (EARN || CREDIT || REBATE) ? netCosts(net, d.daily).map(n => cell(...n)).join('') : '');
 }
 
 async function today() {
