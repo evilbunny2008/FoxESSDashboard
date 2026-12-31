@@ -8,6 +8,25 @@ A self-hosted dashboard for a FoxESS hybrid inverter, built the same way as the 
 - **Exact totals when counters are available.** If your poller publishes the inverter's lifetime kWh counters, totals for any period are counter differences, so gaps lose nothing. Without counters, energy is integrated from the minute averages.
 - Same login, look and behaviour as the Shelly dashboard: bcrypt logins, signed cookies, brute-force throttling, light/dark themes, time-zone and DST aware.
 
+## Screenshots
+
+*Made-up data and prices, not a real home.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/day-dark.png">
+  <img src="screenshots/day-light.png" alt="Day view: live tiles for home, grid, solar and battery, power and voltage curves, hourly energy and totals with costs">
+</picture>
+
+<details>
+<summary>Month view</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/month-dark.png">
+  <img src="screenshots/month-light.png" alt="Month view: daily energy and totals with costs">
+</picture>
+
+</details>
+
 ## How it fits together
 
 ```
