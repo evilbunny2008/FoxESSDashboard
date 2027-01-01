@@ -28,6 +28,7 @@ const r = {
   pv:       n(p.pv_power),
   ct2:      n(p.ct2),                 // the second CT, on the AC-coupled array: W as the inverter reports it
   load:     n(p.load_power),
+  eps:      n(p.eps_power),           // register 31012: reads as the inverter's whole AC output, not only the EPS circuits
   grid:     grid === null ? null : -grid,   // grid_ct is + export, so flip it
   battery:  n(p.battery_power),             // already + discharge / − charge
   soc:      n(p.battery_soc),

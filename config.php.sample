@@ -29,4 +29,5 @@ return [
 	'daily_rebate' => 0,
 	// Daily credit for importing very little in a window: [start, end, below this many kWh, $]. Empty = off.
 	'import_credit' => [],      // e.g. ['17:00', '19:00', 0.05, 1]
+	'bill_cycle' => [],         // e.g. ['2026-01-31', 28]: last day of any bill, and days in a bill
 ];

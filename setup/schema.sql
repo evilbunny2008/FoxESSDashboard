@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS fox_minute (
 	pv1     FLOAT, pv2    FLOAT,                 -- per string
 	ct2     FLOAT,                               -- inverter CT2 (an AC-coupled array), + = producing
 	load_p  FLOAT, load_max FLOAT,               -- house load
+	eps_p   FLOAT, eps_max FLOAT,                -- "EPS power" register: the inverter's whole AC output
 	g_imp   FLOAT, g_exp  FLOAT,                 -- grid import / export (both >= 0)
 	g_min   FLOAT, g_max  FLOAT,                 -- signed grid power extremes (+ import)
 	b_chg   FLOAT, b_dis  FLOAT,                 -- battery charge / discharge (both >= 0)
@@ -25,6 +26,8 @@ CREATE TABLE IF NOT EXISTS fox_minute (
 ) ENGINE=InnoDB;
 -- tables made before the string voltages were logged
 ALTER TABLE fox_minute ADD COLUMN IF NOT EXISTS pv1_v FLOAT AFTER freq, ADD COLUMN IF NOT EXISTS pv2_v FLOAT AFTER pv1_v;
+-- tables made before the EPS power was logged
+ALTER TABLE fox_minute ADD COLUMN IF NOT EXISTS eps_p FLOAT AFTER load_max, ADD COLUMN IF NOT EXISTS eps_max FLOAT AFTER eps_p;
 
 -- Latest reading (single row, id = 1), refreshed every 2 s for the live tiles.
 CREATE TABLE IF NOT EXISTS fox_live (
