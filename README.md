@@ -2,8 +2,8 @@
 
 A self-hosted dashboard for a FoxESS hybrid inverter, built the same way as the [Shelly Dashboard](https://github.com/evilbunny2008/ShellyDashboard). A Node-RED flow polls the inverter over Modbus TCP and publishes readings to MQTT, a logger writes them to MariaDB (one row a minute, plus a live row every 2 seconds), and a small PHP dashboard shows them. Nothing leaves your network.
 
-- **Live view.** Solar (per string, and an AC-coupled array on the inverter's CT2), home load, grid import/export with voltage and frequency, and battery state of charge and charge/discharge power, refreshed every 2 seconds, plus today's energy for each.
-- **History.** Day view with a 1-minute power curve (solar, home, grid, battery, SoC), grid, battery and PV string voltage, and hourly energy. Month and year views with daily and monthly energy.
+- **Live view.** Solar (per string, and an AC-coupled array on the inverter's CT2), home load, the inverter's total output, grid import/export with voltage and frequency, and battery state of charge and charge/discharge power, refreshed every 2 seconds, plus today's energy for each.
+- **History.** Day view with a 1-minute power curve (solar, home, grid, battery, inverter output, SoC), grid, battery and PV string voltage, and hourly energy. Month, billing period and year views with daily or monthly energy, and import costs and export earnings if you enter your rates.
 - **Energy balance.** The energy chart puts sources (solar, grid import, battery discharge) above zero and where the energy went (home, export, battery charge) below it. The totals include self-consumption and self-sufficiency.
 - **Exact totals when counters are available.** If your poller publishes the inverter's lifetime kWh counters, totals for any period are counter differences, so gaps lose nothing. Without counters, energy is integrated from the minute averages.
 - Same login, look and behaviour as the Shelly dashboard: bcrypt logins, signed cookies, brute-force throttling, light/dark themes, time-zone and DST aware.
@@ -68,7 +68,7 @@ openssl rand -hex 32        # paste into 'secret'
 | `battery` | `false` hides the battery tile, series and totals. |
 | `strings` | Number of PV strings shown on the Solar tile (`0` hides them). |
 | `ac` | `true` when an AC-coupled array is on the inverter's CT2: it gets its own **Solar (AC)** tile, and is shown on the charts and in the totals and counted in self-consumption. |
-| `inverter_output` | `true` shows the inverter's total AC output, from `eps`, on the Home tile and the power chart. Only turn it on if your inverter gives its whole output there, as an H1 G2 does with the grid on. It needs the `eps_p` column. |
+| `inverter_output` | `true` shows the inverter's total AC output, from `eps`, on the Home tile and the power chart. Only turn it on if your inverter gives its whole output there, as an H1 G2 does with the grid on. `false` (the default) hides it. |
 | `stale` | Seconds without a new reading before the live view shows offline (default 60). |
 | `free_import` | Free grid import windows in local time, e.g. `[['11:00', '14:00']]`. Import inside them is shown as its own *Grid import (free)* series and total, apart from paid import, and house load is split into *Home (free period)* and *Home (other times)*, worked out from the inverter's counters to the minute. Empty (the default) turns it off. |
 | `import_rates` | Import rates in local time in c/kWh including any tax, e.g. `[['00:00', '16:00', 30], ['16:00', '23:00', 45 * 1.1], ['23:00', '24:00', 30]]`. Overlapping windows add up, and import outside every window counts as free, so leave free periods out. Shown as import cost in the same places as the export earnings below, with the net of the two in the totals. Empty (the default) turns it off. |
@@ -93,7 +93,7 @@ You need an RS485-to-Modbus-TCP bridge (or a LAN Modbus port) on the inverter, a
 
 The tab has these parts, all for an H1 G2 (other models may use other registers):
 
-- **Live poller.** Every second reads holding registers 31006–31026 (grid, load, CT2, battery, temperatures), 39070–39073 (PV string voltage and current) and 39280–39282 (PV string power), and publishes one JSON object on `foxess/live`.
+- **Live poller.** Every second reads holding registers 31006–31026 (grid, load, CT2, inverter output, battery, temperatures), 39070–39073 (PV string voltage and current) and 39280–39282 (PV string power), and publishes one JSON object on `foxess/live`.
 - **Energy counters.** Every 60 seconds reads 32000–32023 and publishes the lifetime and today kWh counters, retained, on `foxess/energy`.
 - **Settings.** Every 30 seconds reads work mode (41000), min SoC (41009), max SoC (41010) and min SoC on grid (41011), retained, on `foxess/settings/<name>`.
 - **Writes.** A non-retained message on `foxess/set/<work_mode|min_soc|max_soc|min_soc_on_grid>` writes that setting. Values are checked first (work mode 0, 1, 2 or 4, or its name; SoC 10–100 with min ≤ min on grid ≤ max), retained messages are ignored so a reconnect never replays a write, and a value equal to the one last read is skipped. Delete these nodes if you don't want anything on your broker to be able to change the inverter.
@@ -117,7 +117,7 @@ php setup/passwd.php admin          # generates and prints a random password
 | `pv1_v`, `pv2_v` | V | PV string voltages |
 | `pv` | W | Total PV power (the DC strings) |
 | `ct2` | W | The inverter's second CT, for an AC-coupled array: + producing. No lifetime counter, so its energy is always integrated from the minute averages. |
-| `load` | W | House load. If not given, worked out as `pv + grid + battery`. |
+| `load` | W | House load. If your poller doesn't give it, work it out in **map fields** as `pv + grid + battery`, plus `ct2` if you have an AC-coupled array. Otherwise Home stays blank. |
 | `eps` | W | The inverter's "EPS power" register. With the grid on, an H1 G2 gives its whole AC output here, not only the backed-up circuits. + out, − in to charge the battery. Saved as a minute average and peak, and shown if `inverter_output` is on. |
 | `grid` | W | **+ importing**, − exporting |
 | `battery` | W | **+ discharging**, − charging |
