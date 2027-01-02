@@ -370,13 +370,15 @@ function drawTotals(d) {
 	const net = (EARN ? t('earn') : 0) + d.daily.credit_total + d.daily.rebate_total - (COST ? t('cost') : 0) - d.daily.fee_total;
 	const pct = (a, b) => b > 0 ? fmt(Math.max(0, Math.min(100, a / b * 100))) + ' %' : '–';
 	const cell = (label, val, c) => `<div><span>${c ? `<i style="background:var(${c})"></i>` : ''}${label}</span><b>${val}</b></div>`;
-	const BR = '<div class="br"></div>';
+	const BR = '<div class="br"></div>';   // a row each for the grid, battery, solar, home and money
+	const flows = (...ks) => FLOWS.filter(f => ks.includes(f.k)).map(f => cell(f.label, kwh(t(f.k)), f.c)).join('');
 	document.getElementById('totals').innerHTML =
-		FLOWS.map(f => cell(f.label, kwh(t(f.k)), f.c)).join('') +
-		(FREE.length ? cell('Home (total)', kwh(t('load'))) : '') +   // right after the two Home cells, which end FLOWS
-		(AC ? cell('Solar (total)', kwh(solar)) : '') +
-		(FREE.length ? cell('Grid import (total)', kwh(imp)) : '') +
-		BR + cell('Self-consumption', pct(solar - t('export'), solar)) +
+		flows('import', 'free') + (FREE.length ? cell('Grid import (total)', kwh(imp)) : '') +
+		flows('export') + (EARN ? cell('Grid export (paid)', kwh(t('paid'))) : '') +
+		BR + (BAT ? flows('charge', 'discharge') + BR : '') +
+		flows('pv', 'ac') + (AC ? cell('Solar (total)', kwh(solar)) : '') +
+		cell('Self-consumption', pct(solar - t('export'), solar)) +
+		BR + flows('home_rest', 'home_free', 'load') + (FREE.length ? cell('Home (total)', kwh(t('load'))) : '') +
 		cell('Self-sufficiency', pct(t('load') - imp, t('load'))) +
 		(COST || EARN || FEE || REBATE || CREDIT ? BR : '') +
 		(COST ? cell('Import cost', money(t('cost'))) : '') +

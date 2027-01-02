@@ -8,7 +8,7 @@
 // is what was imported inside the free windows. energy.load stays the whole house load, and is
 // also given split as energy.home_free (inside the windows) and energy.home_rest (outside).
 // With 'import_rates' set, energy.cost is what the import cost, and with 'export_rates' set
-// energy.earn is what the export earned, both in dollars.
+// energy.earn is what the export earned, both in dollars. energy.paid is the export that earned anything, in kWh.
 // daily holds the fixed charges for the period in dollars: the connection fee,
 // rebate and low-import credit.
 require __DIR__ . '/auth.php';
@@ -190,6 +190,49 @@ function addMoney(PDO $pdo, array $energy, string $key, string $k, array $window
 	return $energy;
 }
 
+// The time covered by windows with a rate, cut wherever one starts or ends: [a, b, the windows that cover it].
+function paidPieces(array $windows): array
+{
+	$days = $out = [];
+	foreach ($windows as $i => $w) if ($w[2] > 0) $days[date('Y-m-d', $w[0])][$i] = $w;   // a window never runs past midnight
+	foreach ($days as $ws) {
+		$cuts = array_unique(array_merge(array_column($ws, 0), array_column($ws, 1)));
+		sort($cuts);
+		for ($n = 0; $n + 1 < count($cuts); $n++) {
+			$in = array_keys(array_filter($ws, fn($w) => $w[0] <= $cuts[$n] && $w[1] >= $cuts[$n + 1]));
+			if ($in) $out[] = [$cuts[$n], $cuts[$n + 1], $in];
+		}
+	}
+	return $out;
+}
+
+// Adds 'paid' (kWh): the export that earned something. Energy inside several windows counts once, and
+// energy over the daily limit of every window it is in doesn't count.
+function addPaid(PDO $pdo, array $energy, array $windows, string $bucketFmt): array
+{
+	$energy['paid'] = $used = $pieces = [];
+	[$lo, $hi] = $pdo->query('SELECT MIN(ts), MAX(ts) FROM fox_minute')->fetch(PDO::FETCH_NUM);
+	foreach (paidPieces($windows) as [$a, $b, $in]) {
+		if ($lo === null || $b <= $lo || $a > $hi) continue;
+		$b = min($b, $hi + 60);
+		if (str_contains($bucketFmt, 'H')) {
+			for ($t = intdiv($a, 3600) * 3600 + 3600; $t < $b; $t += 3600) { $pieces[] = [$a, $t, $in]; $a = $t; }
+		}
+		$pieces[] = [$a, $b, $in];
+	}
+	if ($pieces) energyBetween($pdo, 'export', 0, 0, array_values(array_unique(array_merge(array_column($pieces, 0), array_column($pieces, 1)))));
+	foreach ($pieces as [$a, $b, $in]) {
+		$kwh = energyBetween($pdo, 'export', $a, $b); $paid = 0;
+		foreach ($in as $i) {
+			$v = min($kwh, $windows[$i][3] - ($used[$i] ?? 0));
+			$used[$i] = ($used[$i] ?? 0) + $v; $paid = max($paid, $v);
+		}
+		$l = date($bucketFmt, $a);
+		$energy['paid'][$l] = ($energy['paid'][$l] ?? 0) + $paid;
+	}
+	return $energy;
+}
+
 // Energy for a period, with the free-import split, import cost and export earnings if they are configured.
 function periodEnergy(PDO $pdo, array $cfg, DateTimeZone $tz, int $from, int $to, string $bucketFmt): array
 {
@@ -197,6 +240,7 @@ function periodEnergy(PDO $pdo, array $cfg, DateTimeZone $tz, int $from, int $to
 	foreach (['import_rates' => ['cost', 'import'], 'export_rates' => ['earn', 'export']] as $c => [$key, $k]) {
 		if (!empty($cfg[$c])) $e = addMoney($pdo, $e, $key, $k, windows($cfg[$c], $tz, $from, $to), $bucketFmt);
 	}
+	if (!empty($cfg['export_rates'])) $e = addPaid($pdo, $e, windows($cfg['export_rates'], $tz, $from, $to), $bucketFmt);
 	return $e;
 }
 
@@ -242,7 +286,7 @@ function daily(PDO $pdo, array $cfg, DateTimeZone $tz, int $from, int $to, strin
 function buckets(array $energy, array $labels): array
 {
 	$out = [];
-	foreach (array_merge(array_keys(FLOWS), isset($energy['free']) ? ['free', 'home_free', 'home_rest'] : [], array_intersect(['cost', 'earn'], array_keys($energy))) as $k) {
+	foreach (array_merge(array_keys(FLOWS), isset($energy['free']) ? ['free', 'home_free', 'home_rest'] : [], array_intersect(['cost', 'earn', 'paid'], array_keys($energy))) as $k) {
 		$v = array_map(fn($l) => round($energy[$k][$l] ?? 0, 5), $labels);
 		$out[$k] = ['data' => $v, 'total' => round(array_sum($v), 5)];
 	}
