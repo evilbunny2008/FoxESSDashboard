@@ -5,7 +5,7 @@ A self-hosted dashboard for a FoxESS hybrid inverter, built the same way as the 
 - **Live view.** Solar (per string, and an AC-coupled array on the inverter's CT2), home load, the inverter's total output, grid import/export with voltage and frequency, and battery state of charge and charge/discharge power, refreshed every 2 seconds, plus today's energy for each.
 - **History.** Day view with a 1-minute power curve (solar, home, grid, battery, inverter output, SoC), grid, battery and PV string voltage, and hourly energy. Month, billing period and year views with daily or monthly energy, and import costs and export earnings if you enter your rates.
 - **Energy balance.** The energy chart puts sources (solar, grid import, battery discharge) above zero and where the energy went (home, export, battery charge) below it. The totals include self-consumption and self-sufficiency.
-- **Exact totals when counters are available.** If your poller publishes the inverter's lifetime kWh counters, totals for any period are counter differences, so gaps lose nothing. Without counters, energy is integrated from the minute averages.
+- **Totals from the inverter's own counters, when available.** If your poller publishes the inverter's lifetime kWh counters, totals for any period are counter differences, so gaps lose nothing. Without counters, energy is integrated from the minute averages.
 - Same login, look and behaviour as the Shelly dashboard: bcrypt logins, signed cookies, brute-force throttling, light/dark themes, time-zone and DST aware.
 
 ## Screenshots
@@ -128,7 +128,27 @@ php setup/passwd.php admin          # generates and prints a random password
 
 If your grid or battery sign is the other way round, put a minus in front in **map fields**.
 
-FoxESS counters usually have 0.1 kWh resolution, so with counters the hourly bars are in 0.1 kWh steps. Daily and longer totals are exact. Each flow picks its method for the period shown: counters if any are logged in that period, otherwise integration.
+FoxESS counters usually have 0.1 kWh resolution, so with counters the hourly bars are in 0.1 kWh steps, and any total can be out by up to 0.1 kWh from rounding. Each flow picks its method for the period shown: counters if any are logged in that period, otherwise integration.
+
+### How close it is to your electricity meter
+
+**Expect the grid figures to differ from your bill by a few per cent.** They come from the inverter's own CT clamp, which is less accurate than a billing meter. On one H1 G2, compared with the meter's 5-minute data over nine days:
+
+| | Inverter compared with the meter |
+|---|---|
+| Grid import | About 4% low every day |
+| Grid export | About 3.5% high overall, from 1% to 13% on single days |
+
+The export difference was about 0.4 kWh a day on average, so it is a much bigger percentage on days with little export. Import costs, export earnings and the net cost are worked out from the same figures, so they are estimates too. Use your retailer's meter data to check a bill.
+
+**Setting meter compensation to −100 W doesn't mean 100 W goes out at your meter.** Despite the name, it doesn't correct the inverter's readings either. It sets how much the inverter tries to export, by its own clamp, while the battery is running the house. That clamp reads about 40 W too much export at low power, so the real figure is smaller:
+
+| Setting | Inverter shows | Really exported |
+|---|---|---|
+| −100 W | About 95 W | About 60 W |
+| −150 W | About 140 W | About 97 W |
+
+These are from the same inverter, so yours may differ. Set it by a separate meter or your retailer's data, not by this dashboard. A small steady export helps to avoid short paid imports when something switches on, but it uses battery all night.
 
 ## Reference
 
