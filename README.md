@@ -99,7 +99,51 @@ The tab has these parts, all for an H1 G2 (other models may use other registers)
 - **Writes.** A non-retained message on `foxess/set/<work_mode|min_soc|max_soc|min_soc_on_grid>` writes that setting. Values are checked first (work mode 0, 1, 2 or 4, or its name; SoC 10–100 with min ≤ min on grid ≤ max), retained messages are ignored so a reconnect never replays a write, and a value equal to the one last read is skipped. Delete these nodes if you don't want anything on your broker to be able to change the inverter.
 - **Logger.** Its **mqtt in** topic, `foxess/+`, picks up `foxess/live` and `foxess/energy`; **map fields** turns them into the fields below and **minute aggregate** writes `fox_minute` and `fox_live`. If you use a different poller, edit **map fields** (a copy is in `setup/map-fields.js`) and delete the poller nodes.
 
-### 5. Add a login
+### 5. Set up the web server
+
+An example for nginx, with the dashboard at the root of its own site:
+
+```nginx
+server
+{
+	listen 443 ssl;
+	server_name foxess.example.com;
+	root /var/www/foxess;
+	index index.php;
+
+	ssl_certificate     /path/to/fullchain.pem;
+	ssl_certificate_key /path/to/privkey.pem;
+
+	location ~* \.php$
+	{
+		try_files $uri =404;
+		fastcgi_pass unix:/run/php/php-fpm.sock;
+		fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+		include fastcgi_params;
+	}
+
+	location ^~ /.git
+	{
+		deny all;
+	}
+
+	location ^~ /setup/
+	{
+		deny all;
+	}
+
+	location /
+	{
+		try_files $uri $uri/ =404;
+	}
+}
+```
+
+**Keep the two `deny all` blocks**, or their equivalent in another web server. `.git` has the whole repository, including your local commits and any login saved in a remote's URL, and nothing in `setup/` needs to be reached from a browser. If the dashboard is in a folder of another site, put the folder in front, e.g. `/foxess/.git`.
+
+Check it by opening `/.git/config` in a browser. It should be refused.
+
+### 6. Add a login
 
 ```sh
 php setup/passwd.php admin          # generates and prints a random password
@@ -184,8 +228,6 @@ All endpoints need a signed-in session and return JSON (`401` otherwise).
 | `setup/node-red-foxess-logger.json` | Node-RED flow: Modbus poller, settings reads and writes, and logger |
 | `setup/map-fields.js` | Copy of the **map fields** function |
 | `setup/passwd.php` | User management (CLI only) |
-
-`setup/` holds no secrets, but you can block it from the web, e.g. in nginx: `location ^~ /setup/ { deny all; }`.
 
 ## License
 
