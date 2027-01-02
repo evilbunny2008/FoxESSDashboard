@@ -13,6 +13,7 @@ return [
 	'battery' => true,          // false hides the battery tile, series and totals
 	'strings' => 2,             // PV strings shown on the Solar tile (0 hides them)
 	'ac'      => false,         // true: an AC-coupled array is on the inverter's CT2 (ct2 column)
+	'inverter_output' => false, // true: eps is the inverter's whole AC output (H1 G2), so show it
 	'stale'   => 60,            // seconds without a reading before the live view shows offline
 	// Free grid import windows, local time, [start, end) as 'HH:MM' (end may be '24:00').
 	// Import inside them is shown and totalled separately from paid import. Empty = off.

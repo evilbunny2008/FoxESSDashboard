@@ -266,14 +266,15 @@ try {
 		$to   = $d->modify('+1 day')->getTimestamp();   // DST-safe (23/25 h days)
 		$pdo  = db($cfg);
 
-		$st = $pdo->prepare('SELECT ts, pv, load_p, g_imp - g_exp AS grid, b_dis - b_chg AS bat, soc, ct2, grid_v, bat_v, pv1_v, pv2_v, n
-			FROM fox_minute WHERE ts >= ? AND ts < ? ORDER BY ts');
+		$inv  = empty($cfg['inverter_output']) ? 'NULL' : 'eps_p';   // the column may be missing when this is off
+		$st = $pdo->prepare("SELECT ts, pv, load_p, g_imp - g_exp AS grid, b_dis - b_chg AS bat, soc, ct2, grid_v, bat_v, pv1_v, pv2_v, n, $inv AS inv
+			FROM fox_minute WHERE ts >= ? AND ts < ? ORDER BY ts");
 		$st->execute([$from, $to]);
 		$r1 = fn($v) => $v === null ? null : round($v, 1);
 		$r2 = fn($v) => $v === null ? null : round($v, 2);   // W
 		$power = [];
 		foreach ($st as $r) {
-			$power[] = [(int)$r['ts'], $r2($r['pv']), $r2($r['load_p']), $r2($r['grid']), $r2($r['bat']), $r1($r['soc']), $r2($r['ct2']), $r1($r['grid_v']), $r1($r['bat_v']), $r1($r['pv1_v']), $r1($r['pv2_v']), (int)($r['n'] == 0)];   // last: 1 = no readings, repeated
+			$power[] = [(int)$r['ts'], $r2($r['pv']), $r2($r['load_p']), $r2($r['grid']), $r2($r['bat']), $r1($r['soc']), $r2($r['ct2']), $r1($r['grid_v']), $r1($r['bat_v']), $r1($r['pv1_v']), $r1($r['pv2_v']), (int)($r['n'] == 0), $r2($r['inv'])];   // after the voltages: 1 = no readings, repeated
 		}
 		$labels = [];
 		for ($t = $from; $t < $to; $t += 3600) $labels[] = date('Y-m-d H', $t);

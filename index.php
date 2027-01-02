@@ -17,11 +17,11 @@ $title = $cfg['title'] ?? 'Solar Monitor';
 <style>
 :root {
 	--bg: #f6f7f9; --card: #fff; --text: #1b1f24; --muted: #6a737d; --line: #e3e6ea; --accent: #c9821f;
-	--pv: #e9a23b; --ac: #8fb339; --load: #3a6ea5; --imp: #d1495b; --exp: #2a9d8f; --chg: #7b5ea7; --dis: #b48ad8; --soc: #6a737d; --free: #f2a7b0; --hfree: #9dbfe0;
+	--pv: #e9a23b; --ac: #8fb339; --load: #3a6ea5; --imp: #d1495b; --exp: #2a9d8f; --chg: #7b5ea7; --dis: #b48ad8; --soc: #6a737d; --free: #f2a7b0; --hfree: #9dbfe0; --inv: #a0522d;
 }
 @media (prefers-color-scheme: dark) {
 	:root { --bg: #111418; --card: #1a1f25; --text: #e6e8eb; --muted: #8b949e; --line: #2b323a; --accent: #e0a040;
-		--pv: #f0b85a; --ac: #b5d65a; --load: #6ea4dc; --imp: #ef6f7f; --exp: #4cc3b4; --chg: #a58bd0; --dis: #c9aef0; --soc: #8b949e; --free: #8e3a46; --hfree: #3d6288; }
+		--pv: #f0b85a; --ac: #b5d65a; --load: #6ea4dc; --imp: #ef6f7f; --exp: #4cc3b4; --chg: #a58bd0; --dis: #c9aef0; --soc: #8b949e; --free: #8e3a46; --hfree: #3d6288; --inv: #d9875f; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -91,6 +91,7 @@ const TZ = <?= json_encode($cfg['tz']) ?>;
 const BAT = <?= json_encode((bool)($cfg['battery'] ?? true)) ?>;
 const STRINGS = <?= (int)($cfg['strings'] ?? 2) ?>;
 const AC = <?= json_encode((bool)($cfg['ac'] ?? false)) ?>;   // AC-coupled array on the inverter's CT2
+const INV = <?= json_encode((bool)($cfg['inverter_output'] ?? false)) ?>;   // eps is the inverter's whole AC output
 // free grid import windows, local [start, end) in minutes since midnight
 const FREE = <?= json_encode(array_map(fn($w) => array_map(fn($t) => (int)explode(':', $t)[0] * 60 + (int)(explode(':', $t)[1] ?? 0), $w), $cfg['free_import'] ?? [])) ?>;
 const isFree = (d = new Date()) => {
@@ -186,7 +187,9 @@ async function live() {
 			`Today: <span class="acc">${T('ac', 2)} kWh</span> · both ${both} kWh`);
 	}
 
-	tile('load', kw(v.load), '', '', '', v.inv_temp != null ? `Inverter ${fmt(v.inv_temp, 1)} °C` : '',
+	// the inverter's AC side: + sending power out, − drawing it in to charge the battery
+	const inv = INV ? v.eps : null;
+	tile('load', kw(v.load), '', inv == null ? '' : `Inverter ${inv < 0 ? 'in' : 'out'} ${kw(inv)}`, '', v.inv_temp != null ? `Inverter ${fmt(v.inv_temp, 1)} °C` : '',
 		FREE.length ? `Today: ${T('home_rest')} + ${T('home_free')} free period kWh` : `Today: ${T('load')} kWh`);
 
 	const g = v.grid ?? 0, gc = Math.abs(g) < IDLE ? '' : g > 0 ? 'imp' : 'exp';
@@ -273,6 +276,7 @@ function drawPower(d) {
 	ds.push(line(AC ? 'Solar (DC)' : 'Solar', '--pv', 1, { fill: 'origin', backgroundColor: css('--pv') + '40' }));
 	if (AC) ds.push(line('Solar (AC)', '--ac', 6, { fill: 'origin', backgroundColor: css('--ac') + '40' }));
 	ds.push(line('Home', '--load', 2));
+	if (INV) ds.push(line('Inverter (+ out)', '--inv', 12));
 	if (BAT) ds.push(line('SoC %', '--soc', 5, { yAxisID: 'soc', borderDash: [4, 3], borderWidth: 1 }));
 	const opt = {
 		responsive: true, maintainAspectRatio: false, animation: false, parsing: false, normalized: true,

@@ -68,6 +68,7 @@ openssl rand -hex 32        # paste into 'secret'
 | `battery` | `false` hides the battery tile, series and totals. |
 | `strings` | Number of PV strings shown on the Solar tile (`0` hides them). |
 | `ac` | `true` when an AC-coupled array is on the inverter's CT2: it gets its own **Solar (AC)** tile, and is shown on the charts and in the totals and counted in self-consumption. |
+| `inverter_output` | `true` shows the inverter's total AC output, from `eps`, on the Home tile and the power chart. Only turn it on if your inverter gives its whole output there, as an H1 G2 does with the grid on. It needs the `eps_p` column. |
 | `stale` | Seconds without a new reading before the live view shows offline (default 60). |
 | `free_import` | Free grid import windows in local time, e.g. `[['11:00', '14:00']]`. Import inside them is shown as its own *Grid import (free)* series and total, apart from paid import, and house load is split into *Home (free period)* and *Home (other times)*, worked out from the inverter's counters to the minute. Empty (the default) turns it off. |
 | `import_rates` | Import rates in local time in c/kWh including any tax, e.g. `[['00:00', '16:00', 30], ['16:00', '23:00', 45 * 1.1], ['23:00', '24:00', 30]]`. Overlapping windows add up, and import outside every window counts as free, so leave free periods out. Shown as import cost in the same places as the export earnings below, with the net of the two in the totals. Empty (the default) turns it off. |
@@ -117,7 +118,7 @@ php setup/passwd.php admin          # generates and prints a random password
 | `pv` | W | Total PV power (the DC strings) |
 | `ct2` | W | The inverter's second CT, for an AC-coupled array: + producing. No lifetime counter, so its energy is always integrated from the minute averages. |
 | `load` | W | House load. If not given, worked out as `pv + grid + battery`. |
-| `eps` | W | The inverter's "EPS power" register. With the grid on, an H1 G2 gives its whole AC output here, not only the backed-up circuits. Saved as a minute average and peak; not shown on the dashboard. |
+| `eps` | W | The inverter's "EPS power" register. With the grid on, an H1 G2 gives its whole AC output here, not only the backed-up circuits. + out, − in to charge the battery. Saved as a minute average and peak, and shown if `inverter_output` is on. |
 | `grid` | W | **+ importing**, − exporting |
 | `battery` | W | **+ discharging**, − charging |
 | `soc` | % | Battery state of charge |
